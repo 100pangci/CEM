@@ -39,25 +39,25 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.cem.manager.ImportPreview
-import dev.cem.ui.ImportUiState
 import dev.cem.probe.R
+import dev.cem.ui.ImportUiState
 import dev.cem.ui.components.ExtensionAvatar
 import dev.cem.ui.components.RepositoryErrorBanner
 import dev.cem.ui.components.SectionCard
 import dev.cem.ui.components.StatusPill
 import dev.cem.ui.components.TagSection
+import dev.cem.ui.installSourceLabel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ImportScreen(
     state: ImportUiState,
     repositoryError: String?,
-    existingGrants: Set<String>,
     onToggleGrant: (String) -> Unit,
     onSelectAll: (Boolean) -> Unit,
     onConfirm: () -> Unit,
     onCancel: () -> Unit,
-    onRetry: (Boolean, String?) -> Unit,
+    onRetry: (ImportUiState.Failed) -> Unit,
 ) {
     val submitting = state is ImportUiState.Submitting
     val updateId = state.updateId()
@@ -115,18 +115,20 @@ internal fun ImportScreen(
                 is ImportUiState.Ready -> PreviewBody(
                     preview = state.preview,
                     selectedGrants = state.selectedGrants,
-                    existingGrants = existingGrants,
                     interactive = true,
                     isUpdate = state.isUpdate,
+                    isStore = state.storeReference != null,
+                    preserveExisting = state.storeReference != null && state.isUpdate,
                     onToggleGrant = onToggleGrant,
                     onSelectAll = onSelectAll,
                 )
                 is ImportUiState.Submitting -> PreviewBody(
                     preview = state.preview,
                     selectedGrants = state.selectedGrants,
-                    existingGrants = existingGrants,
                     interactive = false,
                     isUpdate = state.isUpdate,
+                    isStore = state.storeReference != null,
+                    preserveExisting = state.storeReference != null && state.isUpdate,
                     onToggleGrant = onToggleGrant,
                     onSelectAll = onSelectAll,
                 )
@@ -146,6 +148,7 @@ private fun ImportUiState.updateId(): String? = when (this) {
 
 @Composable
 private fun PreparingContent(state: ImportUiState.Preparing, onCancel: () -> Unit) {
+    val fromStore = state.storeReference != null
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -156,17 +159,19 @@ private fun PreparingContent(state: ImportUiState.Preparing, onCancel: () -> Uni
         CircularProgressIndicator()
         Spacer(Modifier.size(20.dp))
         Text(
-            text = stringResource(R.string.import_preparing),
+            text = stringResource(
+                if (fromStore) R.string.import_preparing_store else R.string.import_preparing,
+            ),
             style = MaterialTheme.typography.titleMedium,
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.size(8.dp))
         Text(
             text = stringResource(
-                if (state.isDirectory) {
-                    R.string.import_preparing_directory
-                } else {
-                    R.string.import_preparing_zip
+                when {
+                    fromStore -> R.string.import_preparing_store_detail
+                    state.isDirectory -> R.string.import_preparing_directory
+                    else -> R.string.import_preparing_zip
                 },
             ),
             style = MaterialTheme.typography.bodySmall,
@@ -184,7 +189,7 @@ private fun PreparingContent(state: ImportUiState.Preparing, onCancel: () -> Uni
 private fun FailedContent(
     state: ImportUiState.Failed,
     onCancel: () -> Unit,
-    onRetry: (Boolean, String?) -> Unit,
+    onRetry: (ImportUiState.Failed) -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -207,10 +212,18 @@ private fun FailedContent(
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
-                    onClick = { onRetry(state.isDirectory, state.updateId) },
+                    onClick = { onRetry(state) },
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text(stringResource(R.string.import_retry))
+                    Text(
+                        stringResource(
+                            if (state.storeReference != null) {
+                                R.string.import_retry_store
+                            } else {
+                                R.string.import_retry
+                            },
+                        ),
+                    )
                 }
                 OutlinedButton(
                     onClick = onCancel,
@@ -227,12 +240,14 @@ private fun FailedContent(
 private fun PreviewBody(
     preview: ImportPreview,
     selectedGrants: Set<String>,
-    existingGrants: Set<String>,
     interactive: Boolean,
     isUpdate: Boolean,
+    isStore: Boolean,
+    preserveExisting: Boolean,
     onToggleGrant: (String) -> Unit,
     onSelectAll: (Boolean) -> Unit,
 ) {
+    val sourceLabel = installSourceLabel(preview.source)
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -264,6 +279,14 @@ private fun PreviewBody(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    Text(
+                        text = stringResource(
+                            R.string.extension_source,
+                            sourceLabel,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     if (isUpdate) {
                         StatusPill(
                             text = stringResource(R.string.import_update_badge),
@@ -271,6 +294,14 @@ private fun PreviewBody(
                         )
                     }
                 }
+            }
+            if (preview.extensionId != null) {
+                Text(
+                    text = stringResource(R.string.extension_id, preview.extensionId),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             if (preview.updateId != null) {
                 Text(
@@ -338,11 +369,18 @@ private fun PreviewBody(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (isUpdate && existingGrants.isNotEmpty()) {
+            if (preserveExisting) {
+                Text(
+                    text = stringResource(R.string.import_store_preserved_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.tertiary,
+                )
+            }
+            if (isUpdate && preview.existingGrants.isNotEmpty()) {
                 Text(
                     text = stringResource(
                         R.string.import_existing_grants,
-                        existingGrants.sorted().joinToString(", "),
+                        preview.existingGrants.sorted().joinToString(", "),
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.tertiary,
@@ -381,6 +419,13 @@ private fun PreviewBody(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (isStore) {
+                Text(
+                    text = stringResource(R.string.import_store_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }

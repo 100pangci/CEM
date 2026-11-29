@@ -24,6 +24,10 @@ internal object HostProtocol {
     const val REGISTER = "register"
     const val LIST = "list"
     const val ENABLE = "enable"
+    const val STORE_START = "storeStart"
+    const val STORE_PREVIEW = "storePreview"
+    const val STORE_CONFIRM = "storeConfirm"
+    const val STORE_DISCARD = "storeDiscard"
     const val PAGE_SIZE = 8
     const val CHANGE = 1
     const val CALLBACK_DESCRIPTOR = "dev.cem.host.ChangeV1"
@@ -36,6 +40,17 @@ internal object HostProtocol {
 }
 
 internal data class HostRow(val id: String, val name: String, val enabled: Boolean, val icon: Bitmap?, val revision: String)
+
+internal data class HostStorePreview(
+    val extensionId: String,
+    val name: String,
+    val version: String,
+    val manifestVersion: Int,
+    val permissions: List<String>,
+    val matches: List<String>,
+    val excludeMatches: List<String>,
+    val timings: List<String>,
+)
 
 internal fun acceptsChromeCaller(uid: Int, chromeUid: Int, packages: List<String>, keys: List<String>): Boolean =
     uid >= 0 && uid == chromeUid && packages == listOf(HostProtocol.CHROME) && keys == listOf(HostProtocol.CHROME_KEY)

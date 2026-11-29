@@ -16,8 +16,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -25,11 +27,13 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,17 +48,24 @@ import androidx.compose.ui.unit.dp
 import dev.cem.manager.HostStatus
 import dev.cem.manager.ManagedExtension
 import dev.cem.probe.R
+import dev.cem.runtime.install.InstallSource
+import dev.cem.ui.SharedTextDraft
+import dev.cem.ui.StoreReference
 import dev.cem.ui.components.ExtensionAvatar
 import dev.cem.ui.components.SectionCard
 import dev.cem.ui.components.TagSection
+import dev.cem.ui.installSourceLabel
 
 @Composable
 internal fun ExtensionsScreen(
     extensions: List<ManagedExtension>,
     host: HostStatus?,
     busyIds: Set<String>,
+    sharedDraft: SharedTextDraft?,
+    onSharedDraftHandled: (Long) -> Unit,
     onInstallZip: () -> Unit,
     onImportDirectory: () -> Unit,
+    onPrepareStore: (String, String?) -> Unit,
     onToggle: (ManagedExtension, Boolean) -> Unit,
     onUpdate: (ManagedExtension) -> Unit,
     onRevoke: (ManagedExtension) -> Unit,
@@ -62,6 +73,39 @@ internal fun ExtensionsScreen(
 ) {
     var revokeTarget by remember { mutableStateOf<ManagedExtension?>(null) }
     var uninstallTarget by remember { mutableStateOf<ManagedExtension?>(null) }
+
+    var storeDialogOpen by rememberSaveable { mutableStateOf(false) }
+    var storeReferenceText by rememberSaveable { mutableStateOf("") }
+    var storeUpdateId by rememberSaveable { mutableStateOf<String?>(null) }
+    var storeUpdateName by rememberSaveable { mutableStateOf<String?>(null) }
+    var storeFromShare by rememberSaveable { mutableStateOf(false) }
+    var storeReferenceInvalid by rememberSaveable { mutableStateOf(false) }
+
+    fun openStoreDialog(
+        reference: String,
+        updateId: String?,
+        updateName: String?,
+        fromShare: Boolean,
+    ) {
+        storeReferenceText = reference
+        storeUpdateId = updateId
+        storeUpdateName = updateName
+        storeFromShare = fromShare
+        storeReferenceInvalid = false
+        storeDialogOpen = true
+    }
+
+    // Share text is only a draft: opening the dialog performs no network I/O.
+    LaunchedEffect(sharedDraft?.id) {
+        val draft = sharedDraft ?: return@LaunchedEffect
+        openStoreDialog(
+            reference = StoreReference.draftFromSharedText(draft.text),
+            updateId = null,
+            updateName = null,
+            fromShare = true,
+        )
+        onSharedDraftHandled(draft.id)
+    }
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
@@ -75,12 +119,19 @@ internal fun ExtensionsScreen(
                 InstallHeader(
                     extensionCount = extensions.size,
                     enabledCount = extensions.count { it.enabled },
+                    onInstallStore = { openStoreDialog("", null, null, false) },
                     onInstallZip = onInstallZip,
                     onImportDirectory = onImportDirectory,
                 )
             }
             if (extensions.isEmpty()) {
-                item { EmptyState(onInstallZip = onInstallZip, onImportDirectory = onImportDirectory) }
+                item {
+                    EmptyState(
+                        onInstallStore = { openStoreDialog("", null, null, false) },
+                        onInstallZip = onInstallZip,
+                        onImportDirectory = onImportDirectory,
+                    )
+                }
             } else {
                 items(items = extensions, key = { it.id }) { extension ->
                     ExtensionCard(
@@ -88,7 +139,18 @@ internal fun ExtensionsScreen(
                         host = host,
                         busy = extension.id in busyIds,
                         onToggle = { enabled -> onToggle(extension, enabled) },
-                        onUpdate = { onUpdate(extension) },
+                        onUpdate = {
+                            if (extension.source == InstallSource.CHROME_WEB_STORE) {
+                                openStoreDialog(
+                                    reference = extension.id,
+                                    updateId = extension.id,
+                                    updateName = extension.name,
+                                    fromShare = false,
+                                )
+                            } else {
+                                onUpdate(extension)
+                            }
+                        },
                         onRevoke = { revokeTarget = extension },
                         onUninstall = { uninstallTarget = extension },
                     )
@@ -145,12 +207,118 @@ internal fun ExtensionsScreen(
             },
         )
     }
+
+    if (storeDialogOpen) {
+        StoreInstallDialog(
+            reference = storeReferenceText,
+            updateId = storeUpdateId,
+            updateName = storeUpdateName,
+            fromShare = storeFromShare,
+            invalid = storeReferenceInvalid,
+            onReferenceChange = {
+                storeReferenceText = it
+                storeReferenceInvalid = false
+            },
+            onDismiss = { storeDialogOpen = false },
+            onConfirm = {
+                val parsed = StoreReference.parse(storeReferenceText)
+                if (parsed == null) {
+                    storeReferenceInvalid = true
+                } else {
+                    storeDialogOpen = false
+                    onPrepareStore(parsed, storeUpdateId)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun StoreInstallDialog(
+    reference: String,
+    updateId: String?,
+    updateName: String?,
+    fromShare: Boolean,
+    invalid: Boolean,
+    onReferenceChange: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val fixedUpdate = updateId != null
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                stringResource(
+                    if (fixedUpdate) {
+                        R.string.store_dialog_title_update
+                    } else {
+                        R.string.store_dialog_title
+                    },
+                ),
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (updateName != null) {
+                    Text(
+                        text = stringResource(R.string.store_dialog_update_body, updateName),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                if (fromShare) {
+                    Text(
+                        text = stringResource(R.string.store_dialog_share_draft),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                }
+                OutlinedTextField(
+                    value = reference,
+                    onValueChange = { if (!fixedUpdate) onReferenceChange(it) },
+                    modifier = Modifier.fillMaxWidth(),
+                    readOnly = fixedUpdate,
+                    label = { Text(stringResource(R.string.store_dialog_reference_label)) },
+                    placeholder = {
+                        Text(stringResource(R.string.store_dialog_reference_placeholder))
+                    },
+                    isError = invalid,
+                    minLines = 1,
+                    maxLines = 3,
+                    supportingText = if (invalid) {
+                        { Text(stringResource(R.string.store_dialog_invalid)) }
+                    } else {
+                        null
+                    },
+                )
+                Text(
+                    text = stringResource(R.string.store_dialog_disclosure),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(stringResource(R.string.store_dialog_confirm))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.dialog_cancel))
+            }
+        },
+    )
 }
 
 @Composable
 private fun InstallHeader(
     extensionCount: Int,
     enabledCount: Int,
+    onInstallStore: () -> Unit,
     onInstallZip: () -> Unit,
     onImportDirectory: () -> Unit,
 ) {
@@ -160,8 +328,14 @@ private fun InstallHeader(
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        Button(
+            onClick = onInstallStore,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(R.string.import_store))
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
+            OutlinedButton(
                 onClick = onInstallZip,
                 modifier = Modifier.weight(1f),
             ) {
@@ -179,6 +353,7 @@ private fun InstallHeader(
 
 @Composable
 private fun EmptyState(
+    onInstallStore: () -> Unit,
     onInstallZip: () -> Unit,
     onImportDirectory: () -> Unit,
 ) {
@@ -188,8 +363,14 @@ private fun EmptyState(
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        Button(
+            onClick = onInstallStore,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(R.string.import_store))
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
+            OutlinedButton(
                 onClick = onInstallZip,
                 modifier = Modifier.weight(1f),
             ) {
@@ -250,6 +431,8 @@ private fun ExtensionCard(
     val storageGranted = "storage" in extension.grantedPermissions
     val storageRequested = "storage" in extension.requestedPermissions
     val runtimeState = extensionRuntimeState(extension, host)
+    val storeSource = extension.source == InstallSource.CHROME_WEB_STORE
+    val sourceLabel = installSourceLabel(extension.source)
 
     SectionCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -268,6 +451,14 @@ private fun ExtensionCard(
                         R.string.extension_manifest_version,
                         extension.manifestVersion,
                     ) + " · " + extension.version,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = stringResource(
+                        R.string.extension_source,
+                        sourceLabel,
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -322,7 +513,15 @@ private fun ExtensionCard(
                 )
             }
             TextButton(onClick = onUpdate, enabled = !busy) {
-                Text(stringResource(R.string.extension_update))
+                Text(
+                    stringResource(
+                        if (storeSource) {
+                            R.string.extension_update_store
+                        } else {
+                            R.string.extension_update
+                        },
+                    ),
+                )
             }
             if (storageGranted) {
                 TextButton(onClick = onRevoke, enabled = !busy) {
@@ -356,6 +555,13 @@ private fun ExtensionCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (storeSource) {
+                Text(
+                    text = stringResource(R.string.extension_store_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             TagSection(
                 title = stringResource(R.string.extension_permissions_requested),
                 values = extension.requestedPermissions.sorted(),

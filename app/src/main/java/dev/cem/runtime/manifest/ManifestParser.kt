@@ -40,6 +40,10 @@ object ManifestParser {
         "permissions",
         "key",
         "icons",
+        "description",
+        "short_name",
+        "version_name",
+        "update_url",
     )
 
     private val KNOWN_UNSUPPORTED_TOP_LEVEL = setOf(
@@ -53,7 +57,6 @@ object ManifestParser {
         "content_security_policy",
         "declarative_net_request",
         "default_locale",
-        "description",
         "devtools_page",
         "enterprise",
         "externally_connectable",
@@ -72,13 +75,10 @@ object ManifestParser {
         "page_action",
         "requirements",
         "sandbox",
-        "short_name",
         "side_panel",
         "sidebar_action",
         "storage",
         "tts_engine",
-        "update_url",
-        "version_name",
         "web_accessible_resources",
     )
 
@@ -169,6 +169,7 @@ object ManifestParser {
 
         fun validate(root: JsonObject): ManifestParseResult {
             checkFields(root, "$", SUPPORTED_TOP_LEVEL, KNOWN_UNSUPPORTED_TOP_LEVEL)
+            validateMetadata(root)
 
             val manifestVersion = readManifestVersion(root)
             val name = readName(root)
@@ -193,6 +194,23 @@ object ManifestParser {
                     icons = icons,
                 ),
             )
+        }
+
+        private fun validateMetadata(root: JsonObject) {
+            for (key in listOf("description", "short_name", "version_name")) {
+                if (key !in root) continue
+                val path = "$.${key}"
+                val value = readRequiredString(root, key, path) ?: continue
+                if (value.length > 4096) report(path, ManifestIssueCode.LIMIT_EXCEEDED, "metadata exceeds the string limit")
+            }
+            if ("update_url" in root) {
+                val path = "$.update_url"
+                val value = readRequiredString(root, "update_url", path) ?: return
+                // Metadata only. The installer never fetches a manifest-provided URL.
+                if (value != "https://clients2.google.com/service/update2/crx") {
+                    report(path, ManifestIssueCode.UNSUPPORTED_VALUE, "only the fixed Chrome Web Store update URL is recognized")
+                }
+            }
         }
 
         private fun readIcons(root: JsonObject): Map<Int, String> {

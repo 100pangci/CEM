@@ -1,5 +1,16 @@
 # 源码与官方安装包证据
 
+## Phase 2：固定版本和移植范围
+
+设备 `/json/version` 报告的 revision 与 `158.0.8127.42` tag 对应同一提交 `52bdd21723d5db0c9ab11716d38feac74828cf84`。文件、许可证及字节 SHA-256 见 [上游清单](../native/third_party/chromium/UPSTREAM.json)。构建只用本地副本；`tools/verify_native_sources.py` 可离线检查，不同步整个仓库。
+
+- `components/crx_file:id_util` 的两个 C++ 文件保持原样，Chromium `base`/`crypto` 接口用独立最小适配层补足。在 CEM APK 中不加载 Chrome C++ 对象。独立 CRX 验证器原文件还需要 protobuf-lite、Chromium base/crypto 及文件 I/O；此轮验证器是以 `crx3.proto` 和 `crx_verifier.cc` 为依据的 Kotlin/JCA 适配，不是官方 C++ 链接产物。
+- [固定构建配置](https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/build/config/chrome_build.gni#37) 默认 `is_desktop_android=false`；[扩展开关](https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/extensions/buildflags/buildflags.gni#48) 对 Android 禁用 `enable_extensions`，Desktop Android 单独在构建期启用 `enable_extensions_core`，不是已安装 Chrome 的运行时开关。这是上游默认值，不等同于实测 APK 的完整构建参数。
+- [Common](https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/extensions/common/BUILD.gn#277) 是 Chromium 静态库；[Renderer](https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/extensions/renderer/BUILD.gn#14) 的 `Dispatcher` 与 bindings 依赖 Content、Blink/V8、Mojo 与 renderer client 初始化；Browser 侧需 BrowserContext、prefs、registry、进程管理和 Mojo 注册。本地没有完整 Chromium checkout / GN 输出目录，未执行 `gn desc/refs/path`；这里只记录固定 GN 文件的静态依赖证据。目标 ARM64 ELF 无可链接的对应 `extensions::` 动态出口（静态结果见下）；本轮未验证内部对象布局、动态 JNI 注册或独立 ABI 互通。
+- 补查手机上同一 Play 构建的 base 和 5 个 split（base SHA-256 与留档一致），共扫描 9 个 DEX/ELF 条目。`split_chrome.apk` 含 `chrome://extensions` 字符串；扩展 Java 包唯一匹配的类型定义是 `ExtensionsUrlOverrideRegistryManager`，匹配的方法引用为 `onUrlOverrideEnabled`、`onUrlOverrideDisabled` 和 `destroy`。`libchrome.so` 中有 `chrome-extension://` 和 `ExtensionServiceWorker` 字符串。本轮在扫描范围未命中 `declarativeNetRequest`、`declarative_net_request`、`userScripts`、`user_scripts` 或 `webstorePrivate`。URL 覆盖回调、域名和 Worker 字符串不是安装、网络规则或 Worker 注册入口；静态标记缺失也不能证明底层代码全部不存在，未据此调用私有 JNI 或开放能力。
+- 已固定官方 `runtime.json` 和 `storage.json`，离线脚本提取签名清单；未移植官方 JS 绑定生成器、FeatureProvider 或 renderer bindings。清单中的 API 数量不是运行支持数量。
+- 官方公开分发走 `manifest_fetch_data.cc` 的 `x=id=…&v=…&uc` 编码和 update2 v2 XML 形状；与 `webstore_installer.cc` 带 `response=redirect` 的浏览器路径分开。CEM 报实际 Android 和从 PackageManager 读取的目标浏览器版本 `prodversion`，作为兼容性选择输入；省略产品、品牌、渠道、Chrome UA 和登录凭据，不假装桌面浏览器以取得其他 offer。
+
 ## Phase 1：宿主接入判据
 
 已复核项目内 [Phase 0.5 传输取证](evidence/phase05-android-cdp.md)。既有 ADB 成功不能推出进程内路径；同 UID 通过 socket 检查也不证明端点属于 CEM 或将权限限制在单个扩展文档。没有独立证据证明可保证所有权、调用方受限和不扩大调试暴露，本轮不启用该路，不修改认证、不新增私有 JNI 或 ABI 接入。`LocalDOMWindow` 复用造成的同源直开首次注入缺口原样保留。

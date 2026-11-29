@@ -1,15 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">CEM Extension Manager</string>
-    <string name="app_phase">Phase 1.5 · Local extension manager</string>
+    <string name="app_phase">Phase 2 · Chrome Web Store installs</string>
 
     <string name="nav_home">Home</string>
     <string name="nav_extensions">Extensions</string>
     <string name="nav_diagnostics">Diagnostics</string>
 
-    <string name="home_heading">Local extension management</string>
-    <string name="home_intro">Install and manage MV3 extensions in CEM private snapshots. All operations stay inside the CEM app and never modify the Chrome APK.</string>
-    <string name="phase_disclaimer">Experimental management UI. This does not mean Chrome or any extension is production-supported.</string>
+    <string name="home_heading">Extension management</string>
+    <string name="home_intro">Install and manage MV3 extensions in CEM private snapshots. Fetch signed CRXs from the Chrome Web Store, or import local ZIPs, CRXs and directories. All operations stay inside the CEM app and never modify the Chrome APK.</string>
+    <string name="phase_disclaimer">Experimental management UI. Fetching from the store is not production support; extensions still cannot run in Android Chrome.</string>
 
     <string name="host_title">Host status</string>
     <string name="host_reported">Host reported</string>
@@ -33,16 +33,22 @@
     <string name="extensions_title">Extensions</string>
     <string name="extensions_summary">%1$d extensions, %2$d enabled</string>
     <string name="extensions_empty_title">No extensions installed</string>
-    <string name="extensions_empty_body">Import an MV3 extension from a ZIP or directory. Imports only create a private CEM snapshot and never execute inside Android Chrome.</string>
-    <string name="import_zip">Install from ZIP</string>
+    <string name="extensions_empty_body">Import an MV3 extension from the Chrome Web Store, a ZIP, a CRX or a directory. Imports only create a private CEM snapshot and never execute inside Android Chrome.</string>
+    <string name="import_store">Install from Chrome Web Store</string>
+    <string name="import_zip">Install from ZIP / CRX</string>
     <string name="import_directory">Import directory</string>
     <string name="open_diagnostics">View diagnostics</string>
 
     <string name="limits_title">Current limits</string>
-    <string name="limits_body">· Only a local MV3 subset is supported; CSS, MAIN world, globs and standalone host permissions are rejected, not silently downgraded.\n· Production runtime, host capabilities and injection timing are unverified; Android Chrome still cannot run extensions through CEM.\n· This UI only operates on CEM private snapshots and permission records.</string>
+    <string name="limits_body">· Only a local MV3 subset is supported; CSS, MAIN world, globs and standalone host permissions are rejected, not silently downgraded.\n· Production runtime, host capabilities and injection timing are unverified; Android Chrome still cannot run extensions through CEM.\n· Chrome Web Store fetches happen only after explicit confirmation and only store a signed CRX as a CEM private snapshot; there is no APK or injection endpoint for delivering extensions to Android Chrome yet, so extensions still cannot run in Chrome.\n· This UI only operates on CEM private snapshots and permission records.</string>
 
     <string name="extension_id">ID: %1$s</string>
     <string name="extension_manifest_version">Manifest V%1$d</string>
+    <string name="extension_source">Source: %1$s</string>
+    <string name="source_zip">Local ZIP</string>
+    <string name="source_unpacked">Local directory</string>
+    <string name="source_signed_crx">Local signed CRX</string>
+    <string name="source_chrome_web_store">Chrome Web Store</string>
     <string name="extension_enabled">Enabled</string>
     <string name="extension_status_title">Runtime status</string>
     <string name="extension_status_disabled">Disabled</string>
@@ -58,6 +64,8 @@
     <string name="extension_details">Details</string>
     <string name="extension_hide_details">Hide details</string>
     <string name="extension_update">Update</string>
+    <string name="extension_update_store">Update from store</string>
+    <string name="extension_store_note">Chrome Web Store source: updates require a manual confirmation and CEM never runs background automatic updates. The extension stays in a private snapshot; there is no APK or injection endpoint yet, so it cannot run in Android Chrome.</string>
     <string name="extension_revoke_permissions">Revoke storage permission</string>
     <string name="extension_uninstall">Uninstall</string>
     <string name="extension_storage_note">storage is granted: this only allows local storage.local and does not mean full extension support.</string>
@@ -76,18 +84,23 @@
     <string name="import_title_install">Confirm install</string>
     <string name="import_title_update">Confirm update</string>
     <string name="import_preparing">Reading and validating the selection…</string>
-    <string name="import_preparing_zip">ZIP selected; copying to CEM private staging and parsing the manifest.</string>
+    <string name="import_preparing_zip">ZIP or CRX selected; copying to CEM private staging and parsing the manifest. CRX signatures are verified.</string>
     <string name="import_preparing_directory">Directory selected; copying to CEM private staging and parsing the manifest.</string>
+    <string name="import_preparing_store">Connecting to the Chrome Web Store and verifying the signed CRX…</string>
+    <string name="import_preparing_store_detail">This performs a network request to Google. Downloaded content only goes to CEM private staging and is not installed into Chrome.</string>
     <string name="import_failed_title">Import failed</string>
     <string name="import_failed_body">Error code: %1$s</string>
     <string name="import_failed_note">Nothing was installed or updated; the installed revision is unchanged.</string>
     <string name="import_retry">Choose again</string>
+    <string name="import_retry_store">Retry</string>
     <string name="import_close">Close</string>
     <string name="import_update_badge">Updating existing extension</string>
     <string name="import_update_target">Target ID: %1$s</string>
     <string name="import_permissions_title">Grant permissions</string>
     <string name="import_permissions_none">This extension requests no supported permissions.</string>
-    <string name="import_permissions_note">Nothing is selected by default. Only checked permissions are granted. Unsupported manifest capabilities are not downgraded or pretended. Without storage, storage.local requests fail.</string>
+    <string name="import_permissions_note">Nothing is selected by default (Chrome Web Store updates preserve current grants). Only checked permissions are granted. Unsupported manifest capabilities are not downgraded or pretended. Without storage, storage.local requests fail.</string>
+    <string name="import_store_preserved_note">Store updates keep current grants checked by default; clearing one revokes it on update.</string>
+    <string name="import_store_note">This preview came from the Chrome Web Store and the signed CRX was verified locally. CEM has no APK or injection endpoint for delivering extensions to Android Chrome yet, so fetching or updating still cannot run it in Chrome.</string>
     <string name="import_existing_grants">Currently granted: %1$s. Anything unchecked here will be revoked.</string>
     <string name="import_select_all">Select all</string>
     <string name="import_select_none">Select none</string>
@@ -107,6 +120,17 @@
     <string name="import_icon_desc">Extension icon</string>
     <string name="import_cancel">Cancel import</string>
 
+    <string name="store_dialog_title">Get from Chrome Web Store</string>
+    <string name="store_dialog_title_update">Check Chrome Web Store for updates</string>
+    <string name="store_dialog_reference_label">Store link or extension ID</string>
+    <string name="store_dialog_reference_placeholder">https://chromewebstore.google.com/detail/…/ or a 32-character extension ID</string>
+    <string name="store_dialog_invalid">Unrecognized link or ID. Only HTTPS Chrome Web Store links or 32-character a–p extension IDs are accepted.</string>
+    <string name="store_dialog_share_draft">This text was shared by another app and is only a draft. No network request is made until you tap “Fetch and preview”.</string>
+    <string name="store_dialog_update_body">The signed version of “%1$s” will be queried from the Chrome Web Store; nothing is downloaded before you confirm.</string>
+    <string name="store_dialog_disclosure">Confirming performs a network request to the Google Chrome Web Store and downloads the signed CRX; CEM verifies its signature and extension ID locally. Content only goes into a CEM private snapshot. There is no APK or injection endpoint for delivering extensions to Android Chrome yet, so the extension cannot run in Chrome.</string>
+    <string name="store_dialog_confirm">Fetch and preview</string>
+    <string name="store_up_to_date">Already up to date: the Chrome Web Store has no available update.</string>
+
     <string name="diagnostics_title">Diagnostics</string>
     <string name="diagnostics_chrome_section">Chrome and LSPosed</string>
     <string name="diagnostics_lsposed_note">LSPosed attachment is based only on host reports; CEM does not probe the LSPosed package separately.</string>
@@ -118,7 +142,7 @@
     <string name="diagnostics_boundary_runtime">Runtime: local offline MV3 subset; only manages snapshots inside CEM.</string>
     <string name="diagnostics_boundary_capabilities">Host capabilities: unverified; production HostCapabilities is empty.</string>
     <string name="diagnostics_boundary_timing">Injection timing: unverified; no document_start / end / idle support is claimed.</string>
-    <string name="diagnostics_boundary_chrome">Android Chrome: cannot execute extensions installed by CEM; CEM only keeps local snapshots inside the app.</string>
+    <string name="diagnostics_boundary_chrome">Android Chrome: cannot execute extensions installed by CEM or fetched from the store; CEM only keeps local snapshots inside the app and has no APK or injection endpoint yet.</string>
     <string name="diagnostics_export_title">Export diagnostics</string>
     <string name="diagnostics_export_body">Export JSON containing host reports, PackageManager queries, extension counts and capability enums, and error state. It contains no extension IDs or names, site rules, device model, import token, SAF URI or extension file content.</string>
     <string name="diagnostics_export_action">Export JSON</string>

@@ -8,26 +8,63 @@ require(hostLabToken.isEmpty() || hostLabToken.matches(Regex("[0-9a-f]{32}"))) {
     "cemHostLabToken must be 32 lowercase hexadecimal digits"
 }
 
+val cdpLab = providers.gradleProperty("cemCdpLab").orElse("false").get()
+require(cdpLab == "true" || cdpLab == "false") {
+    "cemCdpLab must be true or false"
+}
+
+val isolatedSmoke = providers.gradleProperty("cemIsolatedSmoke").orElse("false").get().toBooleanStrict()
+require(!isolatedSmoke || (hostLabToken.isEmpty() && cdpLab == "false")) {
+    "cemIsolatedSmoke cannot enable Chrome host labs"
+}
+
 android {
     namespace = "dev.cem.probe"
     compileSdk = 36
     buildToolsVersion = "36.0.0"
+    ndkVersion = "28.2.13676358"
     buildFeatures {
         buildConfig = true
         compose = true
     }
 
     buildTypes {
-        debug { buildConfigField("String", "HOST_LAB_TOKEN", "\"$hostLabToken\"") }
-        release { buildConfigField("String", "HOST_LAB_TOKEN", "\"\"") }
+        debug {
+            buildConfigField("String", "HOST_LAB_TOKEN", "\"$hostLabToken\"")
+            buildConfigField("boolean", "CDP_LAB", cdpLab)
+        }
+        release {
+            buildConfigField("String", "HOST_LAB_TOKEN", "\"\"")
+            buildConfigField("boolean", "CDP_LAB", "false")
+        }
+        if (isolatedSmoke) {
+            create("deviceSmoke") {
+                initWith(getByName("debug"))
+                applicationIdSuffix = ".smoke"
+                matchingFallbacks += "debug"
+            }
+        }
     }
+    if (isolatedSmoke) testBuildType = "deviceSmoke"
 
     defaultConfig {
         applicationId = "dev.cem.probe"
         minSdk = 28
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.6.0"
+        versionCode = 6
+        versionName = "0.7.0"
+        testInstrumentationRunner = "dev.cem.tests.InstallationSmoke"
+
+        ndk {
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("../native/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     testOptions.unitTests.all { it.systemProperty("cem.repoRoot", rootProject.projectDir.absolutePath) }
@@ -35,6 +72,12 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+if (isolatedSmoke) {
+    androidComponents.onVariants(androidComponents.selector().withBuildType("deviceSmoke")) { variant ->
+        variant.packaging.resources.excludes.add("META-INF/xposed/**")
     }
 }
 

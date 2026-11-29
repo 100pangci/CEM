@@ -1,11 +1,20 @@
 # 架构：先测宿主能力，再建设运行时
 
+## Phase 2：签名安装与独立执行实验
+
+- `ManagerRepository` 仍是注册表和存储的唯一写入方。SAF 文件按内容识别 CRX3；商店入口只把经过验证的扩展 ID 交给固定官方分发客户端。不从 Manifest 的 `update_url` 选服务器，也不把 CRX 先降级成无签名 ZIP。
+- Chrome 的原生扩展面板提供商店安装界面。用户在官方详情页打开面板时，从经过审计的顶层标签 URL 解析扩展 ID 并预填。经认证的 Binder 会话以短调用开始下载、查看预览、确认或取消。下载异步执行，预览与会话和请求关联，确认使用仓库中的同一签名快照。Chrome 只接收预览元数据。
+- 验签后的 ZIP 字节使用既有的有界逻辑路径快照。schema 2 记录来源、已验证开发者的公钥指纹、包哈希及商店发布证明指纹；schema 1 继续可读，但没有历史目录/ZIP 或发布身份的区分。更新校验来源、完整开发者指纹、扩展 ID、更高版本和预览时的安装代际；确认后原子换版，不更换扩展存储分区。
+- 管理写入经同一 CEM 进程的 `ExtensionRuntime` 提交、启停、撤权和卸载。Runtime 缓存安装身份、代际和清单，不常驻解压快照；更新或撤权撤销旧租约。生产位仍不提供任何已验证注入阶段，管理接线不是 Chrome 执行接线。
+- `libcem_crx_id` 不链接 Chrome；其 Chromium ID 切片通过 JNI 在 CEM 进程内独立自检。它不是 CRX 签名验证器或宿主执行后端。
+- Debug 实验使用 `ChromeLocalCdpTransport` 连同一进程原本已开启的 Chrome DevTools，复用既有 `CdpClient`。只在 Chrome 面板手动启动固定夹具。该路径不接商品化 Runtime、安装快照、网页 IPC 或第三方扩展，也不改变正式版的 `HostCapabilities`。
+
 ## Phase 1.5：管理面与执行面分离
 
 - `ui/` 是 Compose / Material 3 管理应用；Chrome 进程只创建原生 Android 面板，不装载 Compose UI。SAF 文件或目录内容先转为私有暂存 ZIP，逻辑路径、树深、文件数与字节数均受限，不把 URI 当路径。预览锁定读到的快照；确认后通过原有 `InstallationStore` 原子提交。
 - `ChromeMenu` 在签名、完整版本、ABI 和 Android 环境门控通过后，对已审计的 Chrome Split 菜单列表插入一项，并在当前 Activity 成功插入后接管该项点击。原生列表 API 通知宿主适配器。未知构建仍可使用独立管理 App。
 - `ManagerRepository` 在 CEM 主进程独占扩展注册表和持久化存储。Chrome 端只缓存启用数量、列表元数据与会话状态；不打开第二套注册表、不读写扩展文件和存储。卸载先禁用，再清理分区存储和快照。撤销 `storage` 权限保留已有数据，但改变代际。
-- 管理 IPC 是 `HostProvider.call` 的有限控制协议。Chrome 端用 libxposed 的模块 `ApplicationInfo` 验证 provider 包名、UID 和 APK 来源；服务端以 Binder UID/PID、稳定版包名及当前签名公钥认证 Chrome。一个注册会话以 Binder 回调句柄关联，死亡后清除连接状态，恢复时重新认证与注册。状态变化发受控回调；没有广播或高频轮询。Chrome 面板仅能读取分页列表和以安装代际为前提切换启停。分页携带目录代际摘要，目录变化时拒绝混合快照，客户端最多重读一次，不自动重试写入。
+- 管理 IPC 是 `HostProvider.call` 的有限控制协议。Chrome 端用 libxposed 的模块 `ApplicationInfo` 验证 provider 包名、UID 和 APK 来源；服务端以 Binder UID/PID、稳定版包名及当前签名公钥认证 Chrome。一个注册会话以 Binder 回调句柄关联，死亡后清除连接状态，恢复时重新认证与注册。目录变化发受控回调；商店下载期间由打开的安装界面定时查询预览状态。Chrome 面板读取分页列表、按安装代际切换启停，并将商店安装交给同一所有者。分页携带目录代际摘要，目录变化时拒绝混合快照，客户端最多重读一次，不自动重试写入。
 - 不传输脚本、存储、文档、任意 JS 或 CDP 命令。管理 IPC 连接不是执行通道。部署前须单独建立独立 World、可信 Document/ExecutionContext 映射、受限 RPC，并把命令路由回现有单一所有者。
 
 ## Phase 0.5 的实现边界

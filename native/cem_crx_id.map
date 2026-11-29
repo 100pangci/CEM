@@ -1,0 +1,7 @@
+{
+  global:
+    Java_dev_cem_runtime_install_nativebridge_ExtensionIdNative_nativeDeriveExtensionId;
+    Java_dev_cem_runtime_install_nativebridge_ExtensionIdNative_nativeIsValidExtensionId;
+  local:
+    *;
+};

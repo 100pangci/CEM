@@ -1,11 +1,21 @@
 # Play Stable ARM64 取证与真机验收
 
+## Phase 2：签名安装及同进程实验
+
+- 常规 APK：保持设备解锁；装包后运行 `tests/android-manager-smoke.py`。重新打开 CEM，从系统选择器导入用 `python -I tests/make-signed-crx-fixture.py <新的输出文件>` 生成的 CRX3；预览应显示本地签名来源，取消不写入，确认后新装默认禁用。诊断导出 `runtime.nativeCrxIdSelfTest` 是固定输入的真实 JNI 核对。
+- 也可用测试 APK 单独验证 ARM64 JNI 和安装事务，不读用户安装记录、不运行扩展：`./gradlew --no-daemon assembleDebugAndroidTest`，安装 `app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk`，然后执行 `adb shell am instrument -w -r dev.cem.probe.test/dev.cem.tests.InstallationSmoke`。加 `-e fetchPublic true` 测真实联网；仅在从官方取得固定公开 CRX 后可用 `-e publicCrxBase64 <base64>` 独立复验设备侧证明和临时快照，不算设备联网成功。临时快照由测试删除。
+- 如果不能覆盖手机上运行的 CEM 模块，使用 `./gradlew --no-daemon -PcemIsolatedSmoke=true assembleDeviceSmoke assembleDeviceSmokeAndroidTest`。安装 `app/build/outputs/apk/deviceSmoke/app-deviceSmoke.apk` 和 `app/build/outputs/apk/androidTest/deviceSmoke/app-deviceSmoke-androidTest.apk`；目标为 `dev.cem.probe.smoke`，没有 Xposed 模块元数据、管理 Provider 或启动入口。运行 `adb shell am instrument -w -r -e fetchPublic true -e auditStoreTargets true dev.cem.probe.smoke.test/dev.cem.tests.InstallationSmoke`。两项参数分别测试公开小样本的共享 Runtime 提交、两款原版扩展的安装预览；不使用用户扩展列表，不启动 Chrome，不执行第三方代码。`REJECTED` 只表示验签后被安装条件拒绝；`READY` 只表示可生成预览。仅卸载本轮新装的两个 `.smoke` 测试包。
+- Chrome 内商店安装：在普通标签页打开官方扩展详情，通过三点菜单进入 **扩展程序 → 安装**。核对扩展 ID 已预填，点击 **获取并预览** 后仍停留在 Chrome。核对官方来源、版本、站点范围及权限。取消不得写入；再次获取并确认后，Chrome 面板应出现同一扩展，初始开关关闭。在非商店页面打开同一界面应为空，可手动粘贴官方链接或 ID。商店无包或网络错误应显示错误。验证结束后只卸载本轮新增的夹具。
+- 排查商店下载：扩展详情页由 Chrome 打开，但安装包由 CEM 下载。页面能打开不代表 CEM 能访问官方分发域名。`STORE_DNS` 为解析失败，`STORE_TIMEOUT` 为连接或读取超时，`STORE_TLS` 为安全连接失败，`STORE_NETWORK` 为其他网络 I/O。上面的测试命令可加 `-e compareNetwork true`，以 CEM UID 对比默认 HTTPS、活动网络、系统配置的本地 HTTP 代理；仅输出状态及公共样本版本，不记录地址或个人数据，不修改系统网络或 Chrome 设置。
+- 独立 CEM 商店更新：从扩展页发起检查，预览中核对既有授权与新增权限。检查同版本、撤架、未提供 Android 包和来源替换失败时保留现有版本。
+- CDP：仅专用授权设备构建 `./gradlew --no-daemon assembleDebug -PcemCdpLab=true`。启用既有 CEM Chrome 作用域，在已运行且自身 DevTools 原本可用的目标 Chrome 三点菜单打开扩展面板，自愿点按 **运行隔离执行实验**。不添加 `adb forward`，不修改 Chrome 设置；若旧模块还在进程中，让用户在保存网页输入后重启 Chrome。`PASSED` 要求固定临时顶层夹具的首脚本、刷新及加载后的隔离世界 `fixture.echo` 往返均通过；主世界不得获得绑定或回复函数，权限门须拒绝主世界及撤权后的重放，前后须确认同一 frame 和 loader。这不是 Runtime、第三方扩展、任意标签或弹窗通过。结束后恢复常规 APK。
+
 ## Phase 1.5：管理 App、Chrome 菜单和 IPC
 
 1. 用 JDK 21 和 SDK 36 构建 `./gradlew assembleDebug testDebugUnitTest lintDebug`。默认不要设置 `cemHostLabToken`。在已授权的专用测试机安装 `adb -s "$SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk`。测试前保存未提交输入；不清除 Chrome 数据。
 2. 从启动器打开 **CEM**。先核对尚无宿主会话时显示未连接。把 `tests/fixtures/extension-storage` 的两个文件放在 ZIP 根目录；用它验证 ZIP，再选择复制到共享存储普通子目录的 `tests/fixtures/extension-a` 验证 SAF 文件夹（Android 11+ 不允许直接授权 Downloads 或存储根）。确认前不应写入扩展列表；新装默认禁用。检查查看详情、启停、显式更新、权限撤销、卸载和应用进程重建后的持久化。
 3. 在 LSPosed 中启用 CEM 并只选择 Chrome Stable；重启 Chrome。用已审计的 `158.0.8127.42` / `812704204`、ARM64、Android 17 测普通浏览菜单：只出现一个拼图入口；点按打开 Chrome 原生面板，验证实际列表、从面板启停、从独立 App 更新、再打开面板确认同步。对照普通菜单项、开关重复次数、浅深色、旋转/重建。
-4. 从面板分别打开管理、导入，检查独立 CEM；诊断应显示实际 Chrome 状态，并继续显示 Runtime 不可用。离开 Chrome 进程后会话应断开，重新打开应注册。未知版本不要降级；独立 App 可继续管理。
+4. 从面板打开 **管理**，检查独立 CEM；诊断应显示实际 Chrome 状态，并继续显示 Runtime 不可用。离开 Chrome 进程后会话应断开，重新打开应注册。未知版本不要降级；独立 App 可继续管理。
 5. 执行 `python -I tests/android-manager-smoke.py "$SERIAL"`，要求 CEM 启动并渲染界面，且 Shell UID 被拒绝。手动负例为 `adb -s "$SERIAL" shell content call --uri content://dev.cem.probe.host --method list`（不要传真实令牌或数据，`content` 可能即使报 Java 异常也返回 0）。诊断导出经系统选择器写入本地，确认无 URL、账号、Cookie、扩展内容或原始异常。
 
 功能缺口：尚无生产执行通道；页面 DOM 与运行时存储的实际 Chrome 验收不得标为通过。官方 ADB 多 World 仅是执行实验，和上面管理面分开记录。

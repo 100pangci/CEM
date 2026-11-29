@@ -52,9 +52,16 @@ import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
-private val ZIP_MIME_TYPES = arrayOf(
+/**
+ * ZIP and CRX provider MIME types. Chrome does not register a single stable
+ * `.crx` type on Android, so both standard archive types and the extension
+ * type are offered; the manager decides by file magic and rejects anything
+ * that is neither a ZIP nor a signed CRX.
+ */
+private val LOCAL_PACKAGE_MIME_TYPES = arrayOf(
     "application/zip",
     "application/x-zip-compressed",
+    "application/x-chrome-extension",
     "application/octet-stream",
 )
 
@@ -77,6 +84,7 @@ private fun Destination.icon(): ImageVector = when (this) {
 internal fun CemApp(
     installRequests: StateFlow<Long>,
     manageRequests: StateFlow<Long>,
+    sharedDrafts: StateFlow<SharedTextDraft?>,
     startInExtensions: Boolean = false,
     viewModel: CemViewModel = viewModel(),
 ) {
@@ -94,21 +102,18 @@ internal fun CemApp(
     val exportFeedback by viewModel.exportFeedback.collectAsStateWithLifecycle()
     val installRequestCount by installRequests.collectAsStateWithLifecycle()
     val manageRequestCount by manageRequests.collectAsStateWithLifecycle()
+    val sharedDraft by sharedDrafts.collectAsStateWithLifecycle()
+
+    // Expected "nothing newer" outcomes are surfaced as an up-to-date message,
+    // not as a repository error banner on the management screen.
+    val visibleRepositoryError = repositoryError?.takeUnless { isStoreUpToDateCode(it) }
 
     var destination by rememberSaveable {
         mutableStateOf(if (startInExtensions) Destination.EXTENSIONS else Destination.HOME)
     }
     var pendingUpdateId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingStoreDraft by remember { mutableStateOf<SharedTextDraft?>(null) }
     var importPickerOpen by remember { mutableStateOf(false) }
-
-    val importUpdateId = when (val state = importState) {
-        is ImportUiState.Ready -> state.preview.updateId
-        is ImportUiState.Submitting -> state.preview.updateId
-        else -> null
-    }
-    val existingGrants: Set<String> = importUpdateId
-        ?.let { id -> extensions.firstOrNull { it.id == id }?.grantedPermissions }
-        .orEmpty()
 
     val zipPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -159,7 +164,7 @@ internal fun CemApp(
         }
         pendingUpdateId = updateId
         importPickerOpen = true
-        zipPicker.launch(ZIP_MIME_TYPES)
+        zipPicker.launch(LOCAL_PACKAGE_MIME_TYPES)
     }
 
     fun openDirectoryPicker() {
@@ -181,6 +186,14 @@ internal fun CemApp(
         if (manageRequestCount > 0L) {
             destination = Destination.EXTENSIONS
         }
+    }
+
+    // A share only supplies a draft for the store dialog. Nothing here starts a
+    // network request; the user must confirm inside the dialog first.
+    LaunchedEffect(sharedDraft?.id) {
+        val draft = sharedDraft ?: return@LaunchedEffect
+        pendingStoreDraft = draft
+        destination = Destination.EXTENSIONS
     }
 
     LaunchedEffect(viewModel, snackbarHostState) {
@@ -212,9 +225,9 @@ internal fun CemApp(
                         .padding(innerPadding)
                         .fillMaxSize(),
                 ) {
-                    if (repositoryError != null) {
+                    if (visibleRepositoryError != null) {
                         RepositoryErrorBanner(
-                            text = repositoryError!!,
+                            text = visibleRepositoryError,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                         )
                     }
@@ -233,8 +246,17 @@ internal fun CemApp(
                                 extensions = extensions,
                                 host = host,
                                 busyIds = busyIds,
+                                sharedDraft = pendingStoreDraft,
+                                onSharedDraftHandled = { draftId ->
+                                    if (pendingStoreDraft?.id == draftId) {
+                                        pendingStoreDraft = null
+                                    }
+                                },
                                 onInstallZip = { openZipPicker(null) },
                                 onImportDirectory = { openDirectoryPicker() },
+                                onPrepareStore = { reference, updateId ->
+                                    viewModel.prepareStore(reference, updateId)
+                                },
                                 onToggle = viewModel::setEnabled,
                                 onUpdate = { extension -> openZipPicker(extension.id) },
                                 onRevoke = viewModel::revokeStorage,
@@ -244,7 +266,7 @@ internal fun CemApp(
                                 host = host,
                                 chrome = chrome,
                                 extensions = extensions,
-                                repositoryError = repositoryError,
+                                repositoryError = visibleRepositoryError,
                                 exporting = exporting,
                                 exportFeedback = exportFeedback,
                                 onExport = {
@@ -267,14 +289,20 @@ internal fun CemApp(
         } else {
             ImportScreen(
                 state = importState,
-                repositoryError = repositoryError,
-                existingGrants = existingGrants,
+                repositoryError = visibleRepositoryError,
                 onToggleGrant = viewModel::toggleGrant,
                 onSelectAll = viewModel::selectAllGrants,
                 onConfirm = viewModel::confirmImport,
                 onCancel = viewModel::cancelImport,
-                onRetry = { isDirectory, updateId ->
-                    if (isDirectory) openDirectoryPicker() else openZipPicker(updateId)
+                onRetry = { failed ->
+                    val reference = failed.storeReference
+                    if (reference != null) {
+                        viewModel.prepareStore(reference, failed.updateId)
+                    } else if (failed.isDirectory) {
+                        openDirectoryPicker()
+                    } else {
+                        openZipPicker(failed.updateId)
+                    }
                 },
             )
         }

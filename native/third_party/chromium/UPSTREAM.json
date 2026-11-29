@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "project": "Chromium",
+  "upstream": {
+    "repository": "https://chromium.googlesource.com/chromium/src",
+    "tag": "158.0.8127.42",
+    "commit": "52bdd21723d5db0c9ab11716d38feac74828cf84",
+    "commit_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84",
+    "device_reported_blink_revision": "52bdd21723d5db0c9ab11716d38feac74828cf84",
+    "tag_ref_verified": "refs/tags/158.0.8127.42 -> 52bdd21723d5db0c9ab11716d38feac74828cf84"
+  },
+  "license": {
+    "spdx": "BSD-3-Clause",
+    "path": "native/third_party/chromium/LICENSE",
+    "sha256": "368cca1106be99d39ecd32a38d8305585d802a475effb66380b91ffc9bcf709b",
+    "bytes": 1536
+  },
+  "files": [
+    {
+      "upstream_path": "components/crx_file/id_util.cc",
+      "local_path": "native/third_party/chromium/components/crx_file/id_util.cc",
+      "source_url": "https://chromium.googlesource.com/chromium/src/+/refs/tags/158.0.8127.42/components/crx_file/id_util.cc?format=TEXT",
+      "sha256": "63c26c384c290d3865e49646f13bca3da3ed985400c9cebf124b921cc038ccdd",
+      "bytes": 3069,
+      "modified": false
+    },
+    {
+      "upstream_path": "components/crx_file/id_util.h",
+      "local_path": "native/third_party/chromium/components/crx_file/id_util.h",
+      "source_url": "https://chromium.googlesource.com/chromium/src/+/refs/tags/158.0.8127.42/components/crx_file/id_util.h?format=TEXT",
+      "sha256": "a6dda9e929b408a66dfe5a053a4010574c2132b120436b208c165e21651838a0",
+      "bytes": 1975,
+      "modified": false
+    },
+    {
+      "upstream_path": "extensions/common/api/runtime.json",
+      "local_path": "native/third_party/chromium/extensions/common/api/runtime.json",
+      "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/extensions/common/api/runtime.json?format=TEXT",
+      "sha256": "6bfba30f02752e393edb03cfef7f2c850a4e77841dc8725450c9610b5b463347",
+      "bytes": 46924,
+      "modified": false
+    },
+    {
+      "upstream_path": "extensions/common/api/storage.json",
+      "local_path": "native/third_party/chromium/extensions/common/api/storage.json",
+      "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/extensions/common/api/storage.json?format=TEXT",
+      "sha256": "54a24ce3f49d14121b8df9aaac18ad72ce3d88dd5ff8b748c483577a706c3a9e",
+      "bytes": 13760,
+      "modified": false
+    },
+    {
+      "upstream_path": "LICENSE",
+      "local_path": "native/third_party/chromium/LICENSE",
+      "source_url": "https://chromium.googlesource.com/chromium/src/+/refs/tags/158.0.8127.42/LICENSE?format=TEXT",
+      "sha256": "368cca1106be99d39ecd32a38d8305585d802a475effb66380b91ffc9bcf709b",
+      "bytes": 1536,
+      "modified": false
+    }
+  ],
+  "test_vector_source": {
+    "upstream_path": "components/crx_file/id_util_unittest.cc",
+    "source_url": "https://chromium.googlesource.com/chromium/src/+/refs/tags/158.0.8127.42/components/crx_file/id_util_unittest.cc?format=TEXT",
+    "sha256": "142b1216a1ca04d209ce4debcf2c45c41a27017bfa683d0064f2b107c1924336",
+    "bytes": 3232,
+    "vendored": false,
+    "used_by": "tests/fixtures/extension-id-vectors.tsv"
+  },
+  "notes": [
+    "The two C++ files and LICENSE are copied byte-for-byte from the pinned tag.",
+    "The local compatibility headers and SHA-1/SHA-256 adapter replace Chromium base/crypto dependencies; they are not Chromium code and are not part of any browser ABI.",
+    "This slice only derives and validates extension IDs. It does not install, verify CRX signatures, execute extensions, or link to libchrome.so."
+  ]
+}

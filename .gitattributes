@@ -2,3 +2,4 @@
 /gradlew text eol=lf
 /gradlew.bat text eol=crlf
 *.jar binary
+/native/third_party/chromium/** -text

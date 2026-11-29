@@ -27,6 +27,11 @@ class HostProvider : ContentProvider() {
     private val calls = Semaphore(2)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val storeImports by lazy {
+        HostStoreImports<IBinder>(scope, { it.isBinderAlive }, { id, token ->
+            repo.prepareStore(id, token = token)
+        }, repo::confirm, repo::cancel)
+    }
     private val catalogLoading = AtomicBoolean()
 
     override fun onCreate(): Boolean {
@@ -125,6 +130,8 @@ class HostProvider : ContentProvider() {
                         } ?: failure("IPC_TIMEOUT")
                     }
                 }
+                HostProtocol.STORE_START, HostProtocol.STORE_PREVIEW,
+                HostProtocol.STORE_CONFIRM, HostProtocol.STORE_DISCARD -> storeCall(method, token, extras)
                 else -> failure("IPC_METHOD")
             }
         } catch (exception: SecurityException) {
@@ -137,9 +144,53 @@ class HostProvider : ContentProvider() {
         }
     }
 
+    private fun storeCall(method: String, owner: IBinder, extras: Bundle): Bundle {
+        val request = extras.getString("request")?.takeIf { it.length == 36 && REQUEST_ID.matches(it) }
+            ?: return failure("IPC_SCHEMA")
+        return when (method) {
+            HostProtocol.STORE_START -> {
+                val id = extras.getString("id")?.takeIf(InstallPaths::isExtensionId) ?: return failure("IPC_SCHEMA")
+                storeImports.start(owner, request, id)
+                success()
+            }
+            HostProtocol.STORE_PREVIEW -> success().apply {
+                storeImports.preview(owner, request)?.let { preview ->
+                    putBoolean("ready", true)
+                    putString("id", checkNotNull(preview.extensionId))
+                    putString("name", preview.name)
+                    putString("version", preview.version)
+                    putInt("manifestVersion", preview.manifestVersion)
+                    putStringArrayList("permissions", ArrayList(preview.requestedPermissions.sorted()))
+                    putStringArrayList("matches", ArrayList(preview.matches))
+                    putStringArrayList("excludes", ArrayList(preview.excludeMatches))
+                    putStringArrayList("timings", ArrayList(preview.timings))
+                }
+            }
+            HostProtocol.STORE_CONFIRM -> {
+                val grants = extras.getStringArrayList("grants")
+                    ?.takeIf { values -> values.size <= 64 && values.all { it.length in 1..64 } }
+                    ?: return failure("IPC_SCHEMA")
+                runBlocking {
+                    withTimeoutOrNull(CALL_BUDGET_MS) {
+                        storeImports.confirm(owner, request, grants.toSet())
+                        success()
+                    } ?: failure("IPC_TIMEOUT")
+                }
+            }
+            HostProtocol.STORE_DISCARD -> {
+                storeImports.discard(owner, request)
+                success()
+            }
+            else -> failure("IPC_METHOD")
+        }
+    }
+
     private fun linkDeath(token: IBinder, onDeath: () -> Unit): Boolean = try {
         if (token is Binder || !token.isBinderAlive) false else {
-            token.linkToDeath({ onDeath() }, 0)
+            token.linkToDeath({
+                onDeath()
+                storeImports.discard(token)
+            }, 0)
             token.isBinderAlive
         }
     } catch (_: RemoteException) {
@@ -173,6 +224,7 @@ class HostProvider : ContentProvider() {
     private companion object {
         const val CALL_BUDGET_MS = 4_000L
         val REVISION = Regex("[0-9a-f]{32}:[1-9][0-9]{0,18}")
+        val REQUEST_ID = Regex("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
         val SPLIT_CODES = setOf("AVAILABLE", "MISSING", "FAILED")
         val ADAPTER_CODES = setOf("CHROME_158", "UNSUPPORTED", "UNAVAILABLE")
         val MENU_CODES = setOf("NOT_INSTALLED", "ARMED", "INSERTED", "CLICKED", "UNSUPPORTED", "FAILED", "ID_CONFLICT")

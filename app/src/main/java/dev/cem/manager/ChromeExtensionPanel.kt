@@ -4,18 +4,21 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.Application
-import android.os.Bundle
-import java.lang.ref.WeakReference
-import java.util.WeakHashMap
 import android.graphics.Typeface
+import android.os.Bundle
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.ViewGroup
+import android.widget.Button
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import dev.cem.host.ChromeCdpLab
+import dev.cem.probe.BuildConfig
+import java.lang.ref.WeakReference
+import java.util.WeakHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,7 +34,7 @@ internal object ChromeExtensionPanel {
 
     // The host Context intentionally cannot resolve module resource IDs; labels use its locale.
     @SuppressLint("SetTextI18n")
-    fun show(activity: Activity, client: ChromeManagerClient) {
+    fun show(activity: Activity, client: ChromeManagerClient, storeId: String? = null) {
         check(android.os.Looper.myLooper() === android.os.Looper.getMainLooper())
         if (activity.isFinishing || activity.isDestroyed || opened[activity]?.get()?.isShowing == true) return
         val zh = activity.resources.configuration.locales[0]?.language == "zh"
@@ -48,6 +51,22 @@ internal object ChromeExtensionPanel {
         val rowsView = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         content.addView(state)
         content.addView(rowsView)
+        if (BuildConfig.DEBUG && BuildConfig.CDP_LAB) {
+            val result = text("", 14f)
+            val check = Button(activity).apply { text = label("运行隔离执行实验", "Run isolated execution lab") }
+            content.addView(check)
+            content.addView(result)
+            check.setOnClickListener {
+                check.isEnabled = false
+                scope.launch {
+                    try {
+                        result.text = ChromeCdpLab.run().name
+                    } finally {
+                        check.isEnabled = true
+                    }
+                }
+            }
+        }
         val scroll = ScrollView(activity).apply { addView(content) }
         val dialog = AlertDialog.Builder(activity)
             .setTitle(label("扩展程序", "Extensions"))
@@ -56,6 +75,7 @@ internal object ChromeExtensionPanel {
             .setNeutralButton(label("安装", "Install"), null)
             .setPositiveButton(label("管理", "Manage"), null)
             .create()
+        var installDialog: AlertDialog? = null
         val lifecycle = object : Application.ActivityLifecycleCallbacks {
             override fun onActivityDestroyed(ended: Activity) {
                 if (ended === activity) dialog.dismiss()
@@ -68,6 +88,7 @@ internal object ChromeExtensionPanel {
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
         }
         dialog.setOnDismissListener {
+            installDialog?.dismiss()
             opened.remove(activity)
             activity.application.unregisterActivityLifecycleCallbacks(lifecycle)
             scope.cancel()
@@ -76,12 +97,21 @@ internal object ChromeExtensionPanel {
         opened[activity] = WeakReference(dialog)
         activity.application.registerActivityLifecycleCallbacks(lifecycle)
 
-        fun open(install: Boolean) {
-            if (client.openManager(activity, install)) dialog.dismiss()
-            else state.text = label("无法打开 CEM，请从系统启动器打开。", "Couldn't open CEM. Open it from the launcher.")
+        val notice = text(label(
+            "可在官方扩展详情页打开此面板安装，或手动输入商店链接或 ID。",
+            "Open this panel on an official extension detail page, or enter a store link or ID.",
+        ), 14f)
+        content.addView(notice)
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            if (installDialog?.isShowing == true) return@setOnClickListener
+            installDialog = ChromeStoreInstallDialog.show(activity, client, scope, storeId) { name ->
+                notice.text = label("已安装至 CEM：$name", "Installed in CEM: $name")
+            }
         }
-        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { open(true) }
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { open(false) }
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            if (client.openManager(activity)) dialog.dismiss()
+            else notice.text = label("无法打开 CEM，请从系统启动器打开。", "Couldn't open CEM. Open it from the launcher.")
+        }
 
         var updating = false
         var toggles = emptyList<Switch>()

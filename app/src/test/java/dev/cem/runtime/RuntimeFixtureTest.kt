@@ -163,8 +163,12 @@ class RuntimeFixtureTest {
 
     @Test
     fun updateRevokesOldEndpointsAndTakesEffectOnNextDocument() {
-        newRuntime().use { runtime ->
-            val first = runtime.installZip(syntheticZip("Update"), setOf("storage"))
+        val registry = InstallationStore(Files.createDirectories(base.resolve("registrations")))
+        ExtensionRuntime(registry, LocalStorage(Files.createDirectories(base.resolve("data"))), RunAt.entries.toSet()).use { runtime ->
+            val prepared = syntheticZip("Update").use { registry.prepareLocal(it, isDirectory = false) }
+            assertTrue(registry.list().isEmpty())
+            val first = runtime.installPrepared(prepared, setOf("storage"), updateId = null)
+            assertFalse(first.enabled)
             val id = first.identity.extensionId
             runtime.setEnabled(id, true)
             val observation = observation()
@@ -172,7 +176,12 @@ class RuntimeFixtureTest {
             val endpoint = runtime.phase(old, RunAt.DOCUMENT_IDLE).batches.single().endpoint
             bind(runtime, endpoint, observation)
             assertTrue(runtime.isLive(endpoint))
-            val revised = runtime.installZip(syntheticZip("Update", "2"), setOf("storage"), updateId = id)
+            val current = registry.get(id)
+            assertEquals(current.generation, runtime.setEnabled(id, true).generation)
+            assertTrue(runtime.isLive(endpoint))
+            val update = syntheticZip("Update", "2").use { registry.prepareLocal(it, isDirectory = false) }
+            assertEquals("1", registry.get(id).manifest.version.text)
+            val revised = runtime.installPrepared(update, setOf("storage"), updateId = id)
             assertEquals(id, revised.identity.extensionId)
             assertNotEquals(first.identity, revised.identity)
             assertFalse(runtime.isLive(endpoint))

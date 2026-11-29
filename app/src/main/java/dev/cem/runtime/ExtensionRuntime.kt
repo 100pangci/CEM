@@ -17,6 +17,7 @@ import dev.cem.bridge.rpc.World
 import dev.cem.runtime.install.InstallationStore
 import dev.cem.runtime.install.InstalledExtension
 import dev.cem.runtime.manifest.ContentScriptMatcher
+import dev.cem.runtime.manifest.ExtensionManifest
 import dev.cem.runtime.manifest.RunAt
 import dev.cem.runtime.storage.LocalStorage
 import dev.cem.runtime.storage.StoragePartition
@@ -83,7 +84,7 @@ internal class ExtensionRuntime(
 ) : AutoCloseable {
     private val timings = verifiedTimings.toSet()
     private val gate = RpcPermissionGate(contexts)
-    private val installed = registry.list().associateByTo(linkedMapOf()) { it.identity.extensionId }
+    private val installed = registry.summarize { it.runtimeRevision() }.associateByTo(linkedMapOf()) { it.identity.extensionId }
     private val documents = linkedMapOf<RuntimeDocument, ActiveDocument>()
     private val endpoints = linkedMapOf<RuntimeEndpoint, ActiveEndpoint>()
     private val boundContexts = hashSetOf<Pair<TransportSessionId, UUID>>()
@@ -105,22 +106,24 @@ internal class ExtensionRuntime(
         return replace(registry.installUnpacked(directory, permissions, updateId))
     }
 
+    /** Commit precisely the package already previewed by the management owner. */
+    @Synchronized
+    fun installPrepared(prepared: InstallationStore.Prepared, grants: Set<String>, updateId: String?): InstalledExtension {
+        check(!closed)
+        return replace(registry.installPrepared(prepared, grants, updateId))
+    }
+
     @Synchronized
     fun setEnabled(id: String, enabled: Boolean): InstalledExtension {
         check(!closed)
-        val previous = installed.getValue(id)
-        val revised = registry.setEnabled(id, enabled)
-        if (previous.enabled && !enabled) revoke(previous.identity)
-        if (!previous.enabled && enabled) check(contexts.registerInstallation(revised.identity))
-        installed[id] = revised
-        return revised
+        return replace(registry.setEnabled(id, enabled))
     }
 
     /** Permission edits revoke the old endpoint authority; current documents are not replayed. */
     @Synchronized
     fun revokeStorage(id: String): InstalledExtension {
         check(!closed)
-        val previous = installed.getValue(id)
+        val previous = registry.get(id)
         if ("storage" !in previous.grantedPermissions) return previous
         return replace(registry.setGrantedPermissions(id, previous.grantedPermissions - "storage"))
     }
@@ -164,19 +167,31 @@ internal class ExtensionRuntime(
         if (phase.ordinal <= active.latestPhase) return ScheduleResult()
         active.latestPhase = phase.ordinal
         val (batches, unavailable) = Pair(mutableListOf<ScriptBatch>(), mutableListOf<TimingUnavailable>())
-        for (identity in active.eligible) {
+        for (identity in active.eligible.toList()) {
             val extension = installed[identity.extensionId]?.takeIf { it.enabled && it.identity == identity } ?: continue
             val observation = active.observation
             val matched = ContentScriptMatcher.matchingScripts(extension.manifest, observation.url, observation.isMainFrame)
-            val files = mutableListOf<ScriptSource>()
+            val paths = mutableListOf<String>()
             extension.manifest.contentScripts.forEachIndexed { index, script ->
                 if (script.runAt != phase || script !in matched) return@forEachIndexed
                 if (phase !in timings) unavailable += TimingUnavailable(identity.extensionId, index, phase)
-                else script.js.forEach { path -> files += ScriptSource(path, extension.readText(path)) }
+                else paths += script.js
             }
-            if (files.isNotEmpty()) {
-                val endpoint = active.endpoints[identity] ?: createEndpoint(active, extension)
-                if (endpoint != null && available(endpoint)) batches += ScriptBatch(endpoint, files)
+            if (paths.isEmpty()) continue
+            val snapshot = try {
+                registry.get(identity.extensionId).takeIf {
+                    it.identity == identity && it.generation == extension.generation && it.enabled
+                }
+            } catch (_: IOException) {
+                null
+            }
+            if (snapshot == null) {
+                revoke(identity)
+                continue
+            }
+            val endpoint = active.endpoints[identity] ?: createEndpoint(active, extension)
+            if (endpoint != null && available(endpoint)) {
+                batches += ScriptBatch(endpoint, paths.map { ScriptSource(it, snapshot.readText(it)) })
             }
         }
         return ScheduleResult(batches, unavailable)
@@ -243,10 +258,27 @@ internal class ExtensionRuntime(
     }
 
     private fun replace(extension: InstalledExtension): InstalledExtension {
-        installed.put(extension.identity.extensionId, extension)?.let { revoke(it.identity) }
+        val previous = installed[extension.id]
+        if (previous != null && previous.identity == extension.identity && previous.generation == extension.generation) {
+            return extension
+        }
+        installed[extension.id] = extension.runtimeRevision()
+        previous?.let { revoke(it.identity) }
         if (extension.enabled) check(contexts.registerInstallation(extension.identity))
         return extension
     }
+
+    // Retain parsed metadata only. A 64-entry registry must not retain 64 decompressed packages.
+    private fun InstalledExtension.runtimeRevision() = Revision(identity, generation, enabled, manifest, manifestJson, grantedPermissions)
+
+    private data class Revision(
+        val identity: ExtensionInstallation,
+        val generation: Long,
+        val enabled: Boolean,
+        val manifest: ExtensionManifest,
+        val manifestJson: JsonObject,
+        val grantedPermissions: Set<String>,
+    )
 
     private fun revoke(identity: ExtensionInstallation) {
         contexts.unregisterInstallation(identity)
@@ -266,7 +298,7 @@ internal class ExtensionRuntime(
         }
     }
 
-    private fun createEndpoint(document: ActiveDocument, extension: InstalledExtension): RuntimeEndpoint? {
+    private fun createEndpoint(document: ActiveDocument, extension: Revision): RuntimeEndpoint? {
         if (endpoints.size >= HostContextTable.DEFAULT_MAX_ACTIVE_LEASES) return null
         val observation = document.observation
         val binding = LeaseBinding(observation.session, observation.frame, observation.document, observation.profile, extension.identity)
@@ -326,7 +358,7 @@ internal class ExtensionRuntime(
 
     private data class Authority(val context: RuntimeContext, val lease: LeaseHandle)
 
-    private class ActiveEndpoint(val binding: LeaseBinding, val extension: InstalledExtension, val partition: StoragePartition) {
+    private class ActiveEndpoint(val binding: LeaseBinding, val extension: Revision, val partition: StoragePartition) {
         var authority: Authority? = null
         val storageAllowed: Boolean get() = "storage" in extension.grantedPermissions
     }

@@ -6,6 +6,7 @@ import android.util.Log
 import io.github.libxposed.api.XposedInterface.ExceptionMode
 import io.github.libxposed.api.XposedInterface.HookHandle
 import io.github.libxposed.api.XposedModule
+import java.lang.ref.WeakReference
 import java.util.Collections
 import java.util.WeakHashMap
 
@@ -20,7 +21,7 @@ internal object ChromeMenu {
     /**
      * Wires the native app-menu item. Call once after the Chrome split ClassLoader is available.
      *
-     * @param openPanel invoked on the Chrome main thread with the current ChromeTabbedActivity.
+     * @param openPanel runs on the Chrome main thread with the current Activity and optional Web Store ID.
      * @param enabledCount cached manager count; null means unknown and produces no count suffix.
      * @param onStatus receives only bounded protocol enums, never exception text or host objects.
      * @return true when the hooks were installed and the adapter is armed.
@@ -29,7 +30,7 @@ internal object ChromeMenu {
         app: Application,
         module: XposedModule,
         loader: ClassLoader,
-        openPanel: (Activity) -> Unit,
+        openPanel: (Activity, String?) -> Unit,
         enabledCount: () -> Int?,
         onStatus: (ChromeMenuStatus, ChromeMenuError?) -> Unit,
     ): Boolean {
@@ -82,20 +83,16 @@ private fun logMenuFailure(module: XposedModule, event: String, exception: Throw
 private class Chrome158MenuController(
     private val module: XposedModule,
     private val bindings: Chrome158MenuBindings,
-    private val openPanel: (Activity) -> Unit,
+    private val openPanel: (Activity, String?) -> Unit,
     private val enabledCount: () -> Int?,
     private val status: MenuStatusSink,
 ) {
     private val lock = Any()
     private val handles = mutableListOf<HookHandle>()
     private val delegateHooks = HashMap<Class<*>, HookHandle>()
-    private val insertedActivities: MutableSet<Activity> =
-        Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap<Activity, Boolean>()))
+    private val insertedActivities: MutableMap<Activity, WeakReference<Any>> =
+        Collections.synchronizedMap(WeakHashMap())
     private var installed = false
-
-    private fun markInserted(activity: Activity) {
-        insertedActivities.add(activity)
-    }
 
     private fun markNotInserted(activity: Activity) {
         insertedActivities.remove(activity)
@@ -117,11 +114,13 @@ private class Chrome158MenuController(
                         ?: return@intercept chain.proceed()
                     // Only consume the id when this activity's most recent menu build actually
                     // received CEM's item. On an id collision or a skipped menu, Chrome handles it.
-                    if (!shouldConsumeMenuAction(id, insertedActivities.contains(activity))) {
-                        return@intercept chain.proceed()
-                    }
+                    val delegate = insertedActivities[activity]
+                    if (!shouldConsumeMenuAction(id, delegate != null)) return@intercept chain.proceed()
                     try {
-                        openPanel(activity)
+                        val tab = delegate?.get()?.let(bindings::tab)
+                        if (tab != null && bindings.tabIsIncognito(tab)) return@intercept true
+                        val storeId = tab?.let { runCatching { bindings.storePageId(it) }.getOrNull() }
+                        openPanel(activity, storeId)
                         status.report(ChromeMenuStatus.CLICKED)
                     } catch (exception: Exception) {
                         logMenuFailure(module, "click_failure", exception)
@@ -219,7 +218,7 @@ private class Chrome158MenuController(
                 // The toolbar appears below this row on the tested layout.
                 // The relative order of Chrome's existing items is preserved.
                 bindings.addItem(list, 0, item)
-                markInserted(activity)
+                insertedActivities[activity] = WeakReference(delegate)
                 status.report(ChromeMenuStatus.INSERTED)
             }
             is InsertionDecision.Skip -> {

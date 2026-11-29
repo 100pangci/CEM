@@ -51,6 +51,7 @@ internal data class DiagnosticsSnapshot(
     val chrome: ChromeInstallInfo,
     val extensions: List<DiagnosticExtensionSummary>,
     val lastError: String?,
+    val nativeCrxIdSelfTest: String = "NOT_RUN",
 )
 
 /**
@@ -108,6 +109,7 @@ internal object DiagnosticsReport {
                 put("productionHostCapabilities", "UNVERIFIED")
                 put("injectionTiming", "UNVERIFIED")
                 put("androidChromeExecution", false)
+                put("nativeCrxIdSelfTest", snapshot.nativeCrxIdSelfTest)
                 put("extensionCount", snapshot.extensions.size)
                 put("enabledCount", snapshot.extensions.count { it.enabled })
                 putJsonObject("manifestVersionCounts") {

@@ -15,6 +15,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -71,8 +72,8 @@ internal class ChromeManagerClient(
         refreshRequests.trySend(Unit)
     }
 
-    fun openManager(activity: Activity, install: Boolean): Boolean = try {
-        activity.startActivity(Intent(if (install) HostProtocol.INSTALL_ACTION else HostProtocol.MANAGE_ACTION)
+    fun openManager(activity: Activity): Boolean = try {
+        activity.startActivity(Intent(HostProtocol.MANAGE_ACTION)
             .setClassName(module.packageName, HostProtocol.ACTIVITY)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
         true
@@ -130,6 +131,51 @@ internal class ChromeManagerClient(
         })
         Unit
     }
+
+    suspend fun fetchStorePreview(request: String, extensionId: String): HostStorePreview {
+        transact { call ->
+            register(call)
+            call(HostProtocol.STORE_START, storeRequest(request).apply { putString("id", extensionId) })
+        }
+        return withTimeoutOrNull(95_000L) {
+            var fields = readStorePreview(request)
+            while (!fields.getBoolean("ready")) {
+                delay(650L)
+                fields = readStorePreview(request)
+            }
+            if (fields.getString("id") != extensionId) throw ManagerFailure("IPC_RESPONSE")
+            HostStorePreview(
+                extensionId,
+                fields.getString("name") ?: throw ManagerFailure("IPC_RESPONSE"),
+                fields.getString("version") ?: throw ManagerFailure("IPC_RESPONSE"),
+                fields.getInt("manifestVersion", -1).takeIf { it == 3 } ?: throw ManagerFailure("IPC_RESPONSE"),
+                fields.getStringArrayList("permissions") ?: throw ManagerFailure("IPC_RESPONSE"),
+                fields.getStringArrayList("matches") ?: throw ManagerFailure("IPC_RESPONSE"),
+                fields.getStringArrayList("excludes") ?: throw ManagerFailure("IPC_RESPONSE"),
+                fields.getStringArrayList("timings") ?: throw ManagerFailure("IPC_RESPONSE"),
+            )
+        } ?: throw ManagerFailure("IMPORT_TIMEOUT")
+    }
+
+    private suspend fun readStorePreview(request: String): Bundle = transact { call ->
+        call(HostProtocol.STORE_PREVIEW, storeRequest(request))
+    }
+
+    suspend fun confirmStore(request: String, grants: Set<String>) {
+        transact { call ->
+            call(HostProtocol.STORE_CONFIRM, storeRequest(request).apply {
+                putStringArrayList("grants", ArrayList(grants))
+            })
+        }
+    }
+
+    fun discardStore(request: String) {
+        scope.launch {
+            runCatching { transact { call -> call(HostProtocol.STORE_DISCARD, storeRequest(request)) } }
+        }
+    }
+
+    private fun storeRequest(request: String) = Bundle().apply { putString("request", request) }
 
     private fun register(call: (String, Bundle) -> Bundle) {
         val report = status.get()

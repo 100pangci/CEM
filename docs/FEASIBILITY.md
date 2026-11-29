@@ -1,5 +1,9 @@
 # 可行性与实测
 
+## Phase 2：独立验证，不选生产后端
+
+目标 APK 的 native 导出仍不足以安全连接 Extensions Core；独立 ID 切片不触及 Chrome ABI。同进程调试连接即使成功也只说明既有服务接受可信本地实验，不能取代可信文档、隔离 World 和真实 RPC。商店分发及签名与宿主可分别测试；可下载并通过验签的包仍可能因 Manifest 能力不支持而被拒绝。
+
 ## Phase 1.5：管理面不依赖生产执行通道
 
 菜单、SAF 安装和管理 IPC 不授予任何 Chrome 执行能力。固定 Java World 4 不能用于多个扩展的特权执行；官方 ADB CDP 已在一个 Android 17 ARM64 构建上验证双 World、两边 binding、MAIN 负例及刷新/导航后的旧上下文失效；这只建立实验条件下的基础结论，不证明 APK 内部授权通道。候选路线和复跑结果见 [Phase 1.5 执行取证](evidence/phase15-execution.md)。目前生产 `HostCapabilities` 为空，不启用任何注入时机。

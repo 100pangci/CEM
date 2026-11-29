@@ -1,5 +1,6 @@
 package dev.cem.manager
 
+import dev.cem.runtime.install.InstallSource
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -44,7 +45,7 @@ class HostAuthorizationTest {
     @Test fun aChangedInstallationInvalidatesAListContinuationEvenAtTheSameCount() {
         val row = ManagedExtension(
             "a".repeat(32), "Local", "1", 3, true, emptySet(), emptySet(), emptyList(), emptyList(),
-            emptyList(), null, "${"0".repeat(32)}:1",
+            emptyList(), null, "${"0".repeat(32)}:1", InstallSource.ZIP,
         )
         val firstPage = listOf(row).catalogDigest()
         assertArrayEquals(firstPage, listOf(row.copy()).catalogDigest())

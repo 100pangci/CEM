@@ -124,7 +124,9 @@ class ChromeModule : XposedModule() {
         val client = ChromeManagerClient(app, moduleApplicationInfo, initialStatus)
         client.start()
         if (loader != null && supported) {
-            ChromeMenu.install(app, this, loader, { ChromeExtensionPanel.show(it, client) }, { client.enabledCount }) { state, error ->
+            ChromeMenu.install(app, this, loader, { activity, storeId ->
+                ChromeExtensionPanel.show(activity, client, storeId)
+            }, { client.enabledCount }) { state, error ->
                 record("menu_adapter", "state=${state.wireName};error=${error?.managerCode ?: "none"}")
                 client.report { it.copy(menu = state.wireName, lastError = error?.managerCode) }
             }

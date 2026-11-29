@@ -6,6 +6,8 @@
 .claude/
 .cxx/
 build/
+!/native/compat/build/
+!/native/compat/build/build_config.h
 captures/
 __pycache__/
 *.iml

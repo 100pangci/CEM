@@ -6,11 +6,14 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.SystemClock
 import dev.cem.bridge.rpc.ExtensionInstallation
+import dev.cem.runtime.ExtensionRuntime
 import dev.cem.runtime.install.InstallException
 import dev.cem.runtime.install.InstallFailure
 import dev.cem.runtime.install.InstallLimits
+import dev.cem.runtime.install.InstallSource
 import dev.cem.runtime.install.InstallationStore
 import dev.cem.runtime.install.InstalledExtension
+import dev.cem.runtime.install.crx.ChromeWebStore
 import dev.cem.runtime.manifest.ExtensionManifest
 import dev.cem.runtime.storage.LocalStorage
 import java.io.File
@@ -43,6 +46,7 @@ internal data class ManagedExtension(
     val timings: List<String>,
     val icon: Bitmap?,
     val revision: String,
+    val source: InstallSource,
 )
 
 internal data class ImportPreview(
@@ -56,6 +60,9 @@ internal data class ImportPreview(
     val timings: List<String>,
     val updateId: String?,
     val icon: Bitmap?,
+    val source: InstallSource,
+    val extensionId: String?,
+    val existingGrants: Set<String>,
 )
 
 internal data class HostStatus(
@@ -75,6 +82,8 @@ internal class ManagerRepository private constructor(private val app: Context) {
     private val importSlot = Mutex()
     private val store by lazy { InstallationStore(Files.createDirectories(File(app.noBackupFilesDir, "extensions-v1").toPath()), limits) }
     private val storage by lazy { LocalStorage(Files.createDirectories(File(app.noBackupFilesDir, "local-storage-v1").toPath())) }
+    // Share the existing installation and storage owner. No production Chrome timing is verified.
+    private val runtime by lazy { ExtensionRuntime(store, storage, verifiedTimings = emptySet()) }
     private val staging by lazy {
         File(app.cacheDir, "cem-import").also { directory ->
             Files.createDirectories(directory.toPath())
@@ -94,44 +103,80 @@ internal class ManagerRepository private constructor(private val app: Context) {
 
     suspend fun refresh() { if (!loaded) write { ensureLoaded() } }
 
-    suspend fun prepare(uri: Uri, isDirectory: Boolean, updateId: String? = null): ImportPreview {
+    suspend fun prepare(uri: Uri, isDirectory: Boolean, updateId: String? = null): ImportPreview =
+        prepareImport(updateId) { _, checkCancelled ->
+            val file = File.createTempFile("pending-", ".archive", staging)
+            try {
+                file.outputStream().buffered().use {
+                    SafStaging(app.contentResolver, limits).stage(uri, isDirectory, it, checkCancelled)
+                }
+                checkCancelled()
+                file.inputStream().use { store.prepareLocal(it, isDirectory) }
+            } finally {
+                file.delete()
+            }
+        }
+
+    suspend fun prepareStore(
+        reference: String,
+        updateId: String? = null,
+        token: String = UUID.randomUUID().toString(),
+    ): ImportPreview =
+        prepareImport(updateId, token) { previous, checkCancelled ->
+            val id = ChromeWebStore.parseReference(reference)
+            if (previous != null && (previous.id != id || previous.source != InstallSource.CHROME_WEB_STORE)) {
+                throw ManagerFailure("RELEASE_IDENTITY_MISMATCH")
+            }
+            ChromeWebStore.openPackage(id, previous?.manifest?.version?.text, installedChromeVersion()).use { input ->
+                checkCancelled()
+                store.prepareCrx(input, expectedStoreId = id)
+            }
+        }
+
+    @Suppress("DEPRECATION")
+    private fun installedChromeVersion(): String? = try {
+        app.packageManager.getPackageInfo(HostProtocol.CHROME, 0).versionName
+    } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+        null
+    }
+
+    private suspend fun prepareImport(
+        updateId: String?,
+        token: String = UUID.randomUUID().toString(),
+        prepare: (InstalledExtension?, () -> Unit) -> InstallationStore.Prepared,
+    ): ImportPreview {
         if (!importSlot.tryLock()) throw ManagerFailure("IMPORT_BUSY")
         try {
-            val expected = write {
+            val previous = write {
                 pending = null
-                updateId?.let { store.get(it).identity }
+                updateId?.let(store::get)
             }
             val prepared = try {
                 withTimeout(IMPORT_TIMEOUT_MS) {
                     val task = currentCoroutineContext()
-                    runInterruptible(Dispatchers.IO) {
-                        val file = File.createTempFile("pending-", ".zip", staging)
-                        try {
-                            file.outputStream().buffered().use {
-                                SafStaging(app.contentResolver, limits).stage(uri, isDirectory, it, task::ensureActive)
-                            }
-                            task.ensureActive()
-                            file.inputStream().buffered().use(store::prepareZip)
-                        } finally {
-                            file.delete()
-                        }
-                    }
+                    runInterruptible(Dispatchers.IO) { prepare(previous, task::ensureActive) }
                 }
             } catch (_: TimeoutCancellationException) {
                 throw ManagerFailure("IMPORT_TIMEOUT")
             }
             return write {
-                val token = UUID.randomUUID().toString()
+                if (previous != null) {
+                    requireCurrent(previous.identity, previous.generation)
+                    store.checkPreparedUpdate(prepared, previous)
+                }
                 val manifest = prepared.manifest
-                pending = Pending(token, prepared, expected, SystemClock.elapsedRealtime())
+                pending = Pending(token, prepared, previous?.identity, previous?.generation, SystemClock.elapsedRealtime())
                 ImportPreview(
                     token, manifest.name, manifest.version.text, manifest.manifestVersion, manifest.permissions,
                     manifest.patterns(), manifest.patterns(excluded = true), manifest.timings(),
-                    updateId, readIcon(manifest, prepared.files),
+                    updateId, readIcon(manifest, prepared.files), prepared.source, prepared.extensionId,
+                    previous?.grantedPermissions.orEmpty(),
                 )
             }
         } catch (exception: Exception) {
-            if (exception !is CancellationException) mutableError.value = managerErrorCode(exception)
+            if (exception !is CancellationException && !isNoUpdate(exception)) {
+                mutableError.value = managerErrorCode(exception)
+            }
             throw exception
         } finally {
             importSlot.unlock()
@@ -146,11 +191,9 @@ internal class ManagerRepository private constructor(private val app: Context) {
         }
         ensureLoaded()
         val identity = draft.updateIdentity
-        if (identity != null && store.get(identity.extensionId).identity != identity) {
-            throw ManagerFailure("UPDATE_TARGET_CHANGED")
-        }
+        if (identity != null) requireCurrent(identity, checkNotNull(draft.updateGeneration))
         if (identity == null && extensions.value.size >= MAX_INSTALLS) throw ManagerFailure("INSTALL_LIMIT")
-        publish(store.installPrepared(draft.prepared, grants, identity?.extensionId).summary())
+        publish(runtime.installPrepared(draft.prepared, grants, identity?.extensionId).summary())
     }
 
     suspend fun cancel(token: String) = write { if (pending?.token == token) pending = null }
@@ -158,23 +201,28 @@ internal class ManagerRepository private constructor(private val app: Context) {
     suspend fun setEnabled(id: String, enabled: Boolean, expectedRevision: String? = null) = write {
         ensureLoaded()
         checkRevision(id, expectedRevision)
-        publish(store.setEnabled(id, enabled).summary())
+        publish(runtime.setEnabled(id, enabled).summary())
     }
 
     suspend fun uninstall(id: String, expectedRevision: String? = null) = write {
         ensureLoaded()
         checkRevision(id, expectedRevision)
-        publish(store.setEnabled(id, false).summary())
-        storage.purgeExtension(id)
-        store.uninstall(id)
+        publish(runtime.setEnabled(id, false).summary())
+        runtime.uninstall(id)
         mutableExtensions.value = extensions.value.filterNot { it.id == id }
     }
 
     suspend fun revokeStorage(id: String, expectedRevision: String? = null) = write {
         ensureLoaded()
         checkRevision(id, expectedRevision)
-        val current = store.get(id)
-        publish(store.setGrantedPermissions(id, current.grantedPermissions - "storage").summary())
+        publish(runtime.revokeStorage(id).summary())
+    }
+
+    private fun requireCurrent(identity: ExtensionInstallation, generation: Long) {
+        val current = store.get(identity.extensionId)
+        if (current.identity != identity || current.generation != generation) {
+            throw ManagerFailure("UPDATE_TARGET_CHANGED")
+        }
     }
 
     private fun checkRevision(id: String, expected: String?) {
@@ -201,7 +249,7 @@ internal class ManagerRepository private constructor(private val app: Context) {
     private fun InstalledExtension.summary() = ManagedExtension(
         id, manifest.name, manifest.version.text, manifest.manifestVersion, enabled, manifest.permissions,
         grantedPermissions, manifest.patterns(), manifest.patterns(excluded = true), manifest.timings(), readIcon(manifest, files()),
-        "${identity.installationId}:$generation",
+        "${identity.installationId}:$generation", source,
     )
 
     private suspend fun <T> write(action: () -> T): T = withContext(Dispatchers.IO) {
@@ -217,13 +265,13 @@ internal class ManagerRepository private constructor(private val app: Context) {
 
     private data class Pending(
         val token: String, val prepared: InstallationStore.Prepared,
-        val updateIdentity: ExtensionInstallation?, val createdAt: Long,
+        val updateIdentity: ExtensionInstallation?, val updateGeneration: Long?, val createdAt: Long,
     )
 
     companion object {
         const val MAX_INSTALLS = 64
         private const val IMPORT_TIMEOUT_MS = 90_000L
-        private const val PREVIEW_LIFETIME_MS = 5 * 60_000L
+        const val PREVIEW_LIFETIME_MS = 5 * 60_000L
         @Volatile private var instance: ManagerRepository? = null
 
         fun get(context: Context): ManagerRepository = instance ?: synchronized(this) {
@@ -231,6 +279,9 @@ internal class ManagerRepository private constructor(private val app: Context) {
         }
     }
 }
+
+private fun isNoUpdate(error: Exception): Boolean = error is InstallException &&
+    (error.failure == InstallFailure.STORE_NO_UPDATE || error.failure == InstallFailure.VERSION_NOT_NEWER)
 
 internal class ManagerFailure(val code: String) : IOException(code)
 internal fun managerErrorCode(error: Exception): String = when (error) {

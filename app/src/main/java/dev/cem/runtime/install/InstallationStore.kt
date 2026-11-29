@@ -1,6 +1,8 @@
 package dev.cem.runtime.install
 
 import dev.cem.bridge.rpc.ExtensionInstallation
+import dev.cem.runtime.install.crx.Crx3Verifier
+import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
@@ -109,7 +111,7 @@ internal class InstallationStore(
     ): InstalledExtension = synchronized(lock) {
         val targetId = updateId?.let(InstallPaths::requireExtensionId)
         val files = ZipArchiveReader.read(input, limits)
-        installFiles(files, grantedPermissions, targetId)
+        installFiles(files, grantedPermissions, targetId, source = InstallSource.ZIP)
     }
 
     /**
@@ -127,20 +129,71 @@ internal class InstallationStore(
     ): InstalledExtension = synchronized(lock) {
         val targetId = updateId?.let(InstallPaths::requireExtensionId)
         val files = SecureDirectoryArchiveReader.read(directory, limits)
-        installFiles(files, grantedPermissions, targetId)
+        installFiles(files, grantedPermissions, targetId, source = InstallSource.UNPACKED)
     }
 
-    /** Parse a staged ZIP once; the preview and commit refer to exactly the same bytes. */
+    /** The consent preview and commit use the same parsed, private bytes. */
     internal class Prepared internal constructor(
         internal val owner: InstallationStore,
         internal val files: Map<String, ByteArray>,
         internal val parsed: InstallSupport.ParsedManifest,
+        val source: InstallSource,
+        internal val signedIdentity: SignedIdentity? = null,
     ) {
         val manifest get() = parsed.manifest
+        val extensionId get() = signedIdentity?.extensionId
     }
 
-    fun prepareZip(input: InputStream): Prepared {
-        val files = ZipArchiveReader.read(input, limits)
+    internal data class SignedIdentity(
+        val extensionId: String,
+        val developerKeySha256: String,
+        val release: VerifiedRelease,
+    )
+
+    /** SAF folder staging uses ZIP framing but retains its actual source. */
+    fun prepareLocal(input: InputStream, isDirectory: Boolean): Prepared {
+        val buffered = BufferedInputStream(NonClosingInputStream(input))
+        if (isDirectory) return prepareZip(buffered, InstallSource.UNPACKED)
+        buffered.mark(4)
+        val isCrx = listOf('C', 'r', '2', '4').all { buffered.read() == it.code }
+        buffered.reset()
+        return if (isCrx) {
+            prepareCrx(buffered)
+        } else {
+            prepareZip(buffered)
+        }
+    }
+
+    fun prepareCrx(input: InputStream, expectedStoreId: String? = null): Prepared =
+        Crx3Verifier.withVerifiedPayload(input, limits, tmpDir, expectedStoreId) { release, payload ->
+            val source = if (expectedStoreId == null) InstallSource.SIGNED_CRX else InstallSource.CHROME_WEB_STORE
+            val signed = SignedIdentity(
+                release.extensionId, release.developerKeySha256,
+                VerifiedRelease(release.packageSha256, release.publisherKeySha256.takeIf { source == InstallSource.CHROME_WEB_STORE }),
+            )
+            if (source == InstallSource.CHROME_WEB_STORE &&
+                (signed.release.publisherKeySha256 == null || signed.extensionId != expectedStoreId)
+            ) {
+                throw InstallException(InstallFailure.CRX_SIGNATURE_REJECTED, "store proof or requested identity missing")
+            }
+            val prepared = prepare(ZipArchiveReader.read(payload, limits), source, signed)
+            val manifestKey = InstallSupport.validateKey(prepared.manifest.key, limits)
+            if (manifestKey != null && InstallSupport.fingerprint(manifestKey) != release.developerKeySha256) {
+                throw InstallException(InstallFailure.RELEASE_IDENTITY_MISMATCH, "manifest key does not match the signed developer key")
+            }
+            prepared
+        }
+
+    fun prepareZip(input: InputStream, source: InstallSource = InstallSource.ZIP): Prepared {
+        require(!source.isSigned)
+        return prepare(ZipArchiveReader.read(input, limits), source)
+    }
+
+    private fun prepare(
+        files: Map<String, ByteArray>,
+        source: InstallSource,
+        signedIdentity: SignedIdentity? = null,
+    ): Prepared {
         val parsed = parsePayload(files)
         for (raw in parsed.manifest.contentScripts.flatMap { it.js }.distinct()) {
             val path = InstallPaths.normalizeFilePath(raw, limits)
@@ -150,14 +203,23 @@ internal class InstallationStore(
             }
             InstallSupport.decodeUtf8(bytes, InstallFailure.INVALID_TEXT, "content script")
         }
-        return Prepared(this, files, parsed)
+        return Prepared(this, files, parsed, source, signedIdentity)
     }
 
     fun installPrepared(prepared: Prepared, grants: Set<String>, updateId: String?): InstalledExtension =
         synchronized(lock) {
             require(prepared.owner === this)
-            installFiles(prepared.files, grants, updateId?.let(InstallPaths::requireExtensionId), prepared.parsed)
+            installFiles(
+                prepared.files, grants, updateId?.let(InstallPaths::requireExtensionId), prepared.parsed,
+                prepared.source, prepared.signedIdentity,
+            )
         }
+
+    fun checkPreparedUpdate(prepared: Prepared, existing: InstalledExtension) {
+        require(prepared.owner === this)
+        val key = InstallSupport.validateKey(prepared.manifest.key, limits)
+        checkReleaseUpdate(existing, prepared.source, prepared.signedIdentity, key, prepared.manifest.version.text)
+    }
 
     /** Returns all readable installations, sorted by extension id. */
     fun list(): List<InstalledExtension> = summarize { it }
@@ -222,6 +284,8 @@ internal class InstallationStore(
             grantedPermissions = grants,
             snapshot = current.snapshotName,
             keyFingerprint = current.keyFingerprint,
+            source = current.source,
+            verifiedRelease = current.verifiedRelease,
         )
         val updated = InstalledExtension(
             identity = current.identity,
@@ -232,6 +296,8 @@ internal class InstallationStore(
             generation = state.generation,
             snapshotName = current.snapshotName,
             keyFingerprint = current.keyFingerprint,
+            source = current.source,
+            verifiedRelease = current.verifiedRelease,
             files = current.files(),
             limits = limits,
         )
@@ -276,9 +342,13 @@ internal class InstallationStore(
         grantedInput: Set<String>,
         updateId: String?,
         parsed: InstallSupport.ParsedManifest = parsePayload(files),
+        source: InstallSource,
+        signedIdentity: SignedIdentity? = null,
     ): InstalledExtension {
+        require(source.isSigned == (signedIdentity != null))
         val keyBytes = InstallSupport.validateKey(parsed.manifest.key, limits)
-        val keyFingerprint = InstallSupport.fingerprint(keyBytes)
+        val keyFingerprint = signedIdentity?.developerKeySha256 ?: InstallSupport.fingerprint(keyBytes)
+        val verifiedRelease = signedIdentity?.release
         val granted = InstallSupport.validatePermissions(
             parsed.manifest.permissions,
             grantedInput,
@@ -303,41 +373,16 @@ internal class InstallationStore(
         val enabled: Boolean
         val previousSnapshot: String?
         if (existing != null) {
-            if (existing.keyFingerprint != keyFingerprint) {
-                throw InstallException(
-                    InstallFailure.RELEASE_IDENTITY_MISMATCH,
-                    "update does not match the installed release identity",
-                )
-            }
-            if (compareVersions(
-                    parsed.manifest.version.text,
-                    existing.manifest.version.text,
-                ) <= 0
-            ) {
-                throw InstallException(
-                    InstallFailure.VERSION_NOT_NEWER,
-                    "update version must be greater than the installed version",
-                )
-            }
+            checkReleaseUpdate(existing, source, signedIdentity, keyBytes, parsed.manifest.version.text)
             extensionId = existing.id
-            if (keyBytes != null &&
-                InstallSupport.deriveExtensionId(keyBytes) != extensionId
-            ) {
-                throw InstallException(
-                    InstallFailure.RELEASE_IDENTITY_MISMATCH,
-                    "update key does not derive the target extension id",
-                )
-            }
             installationId = InstallSupport.randomInstallationId()
             generation = incrementGeneration(existing.generation)
             enabled = existing.enabled
             previousSnapshot = existing.snapshotName
         } else {
-            extensionId = if (keyBytes != null) {
-                InstallSupport.deriveExtensionId(keyBytes)
-            } else {
-                randomUnusedExtensionId()
-            }
+            extensionId = signedIdentity?.extensionId
+                ?: keyBytes?.let(InstallSupport::deriveExtensionId)
+                ?: randomUnusedExtensionId()
             if (Files.exists(extensionDirectory(extensionId), LinkOption.NOFOLLOW_LINKS)) {
                 throw InstallException(
                     InstallFailure.ALREADY_INSTALLED,
@@ -360,6 +405,8 @@ internal class InstallationStore(
             grantedPermissions = granted.toSortedSet(),
             snapshot = "snapshot-$generation.snap",
             keyFingerprint = keyFingerprint,
+            source = source,
+            verifiedRelease = verifiedRelease,
         )
         // Build the returned view before committing. A failure after the state
         // write must not leave the caller without a usable handle, and a commit
@@ -373,6 +420,8 @@ internal class InstallationStore(
             generation = generation,
             snapshotName = state.snapshot,
             keyFingerprint = keyFingerprint,
+            source = source,
+            verifiedRelease = verifiedRelease,
             files = files,
             limits = limits,
         )
@@ -384,6 +433,24 @@ internal class InstallationStore(
             previousSnapshot = previousSnapshot,
         )
         return installed
+    }
+
+    private fun checkReleaseUpdate(
+        existing: InstalledExtension,
+        source: InstallSource,
+        signed: SignedIdentity?,
+        manifestKey: ByteArray?,
+        version: String,
+    ) {
+        val fingerprint = signed?.developerKeySha256 ?: InstallSupport.fingerprint(manifestKey)
+        val id = signed?.extensionId ?: manifestKey?.let(InstallSupport::deriveExtensionId)
+        val sourceChanged = (existing.source.isSigned || source.isSigned) && existing.source != source
+        if (sourceChanged || existing.keyFingerprint != fingerprint || (id != null && id != existing.id)) {
+            throw InstallException(InstallFailure.RELEASE_IDENTITY_MISMATCH, "update source or developer identity differs")
+        }
+        if (compareVersions(version, existing.manifest.version.text) <= 0) {
+            throw InstallException(InstallFailure.VERSION_NOT_NEWER, "update version must be greater than the installed version")
+        }
     }
 
     private fun commit(
@@ -534,14 +601,17 @@ internal class InstallationStore(
         } catch (exception: InstallException) {
             throw corruptState("stored manifest key is invalid", exception)
         }
-        val keyFingerprint = InstallSupport.fingerprint(keyBytes)
-        if (keyFingerprint != state.keyFingerprint) {
+        val manifestKeyFingerprint = InstallSupport.fingerprint(keyBytes)
+        if ((!state.source.isSigned || keyBytes != null) && manifestKeyFingerprint != state.keyFingerprint) {
             throw corruptState("stored manifest key does not match state")
         }
-        if (keyBytes != null &&
-            InstallSupport.deriveExtensionId(keyBytes) != extensionId
-        ) {
+        if (keyBytes != null && InstallSupport.deriveExtensionId(keyBytes) != extensionId) {
             throw corruptState("stored manifest key does not derive the extension id")
+        }
+        if (state.source.isSigned) {
+            val developer = state.keyFingerprint ?: throw corruptState("missing signed developer fingerprint")
+            val derivedId = developer.take(32).map { 'a' + it.digitToInt(16) }.joinToString("")
+            if (derivedId != extensionId) throw corruptState("signed developer fingerprint does not derive the extension id")
         }
         val granted = try {
             InstallSupport.validatePermissions(
@@ -567,6 +637,8 @@ internal class InstallationStore(
             generation = state.generation,
             snapshotName = state.snapshot,
             keyFingerprint = state.keyFingerprint,
+            source = state.source,
+            verifiedRelease = state.verifiedRelease,
             files = files,
             limits = limits,
         )
@@ -584,7 +656,7 @@ internal class InstallationStore(
             ?: throw corruptState("state.json root must be an object")
 
         val schema = obj.requiredLong("schema")
-        if (schema != STATE_SCHEMA) {
+        if (schema != LEGACY_STATE_SCHEMA && schema != STATE_SCHEMA) {
             throw corruptState("unsupported state schema $schema")
         }
         val extensionId = obj.requiredString("extensionId")
@@ -626,6 +698,27 @@ internal class InstallationStore(
             else -> throw corruptState("state key fingerprint has the wrong type")
         }
 
+        val source = if (schema == LEGACY_STATE_SCHEMA) {
+            if (obj.keys.any { it in SIGNED_STATE_FIELDS }) throw corruptState("legacy state contains source fields")
+            // The legacy installer stored both SAF folders and ZIPs without provenance.
+            InstallSource.ZIP
+        } else {
+            val value = obj.requiredString("source")
+            InstallSource.entries.firstOrNull { it.name == value } ?: throw corruptState("unknown installation source")
+        }
+        val verifiedRelease = if (source.isSigned) {
+            val hash = obj.requiredString("packageSha256")
+            val publisher = if (source == InstallSource.CHROME_WEB_STORE) obj.requiredString("publisherKeySha256") else null
+            if (!InstallPaths.isKeyFingerprint(hash) || keyFingerprint == null ||
+                (publisher != null && publisher != Crx3Verifier.STORE_PUBLISHER_SHA256) ||
+                (publisher == null && "publisherKeySha256" in obj)
+            ) throw corruptState("signed release provenance is invalid")
+            VerifiedRelease(hash, publisher)
+        } else {
+            if ("packageSha256" in obj || "publisherKeySha256" in obj) throw corruptState("unexpected signed release provenance")
+            null
+        }
+
         return StoredState(
             extensionId = extensionId,
             installationId = installationId,
@@ -634,6 +727,8 @@ internal class InstallationStore(
             grantedPermissions = grantedValues.toSortedSet(),
             snapshot = snapshot,
             keyFingerprint = keyFingerprint,
+            source = source,
+            verifiedRelease = verifiedRelease,
         )
     }
 
@@ -1054,9 +1149,16 @@ internal class InstallationStore(
         val grantedPermissions: Set<String>,
         val snapshot: String,
         val keyFingerprint: String?,
+        val source: InstallSource,
+        val verifiedRelease: VerifiedRelease?,
     ) {
         fun toJsonText(): String = buildJsonObject {
             put("schema", STATE_SCHEMA)
+            put("source", source.name)
+            if (verifiedRelease != null) {
+                put("packageSha256", verifiedRelease.packageSha256)
+                verifiedRelease.publisherKeySha256?.let { put("publisherKeySha256", it) }
+            }
             put("extensionId", extensionId)
             put("installationId", installationId)
             put("generation", generation)
@@ -1079,7 +1181,9 @@ internal class InstallationStore(
     }
 
     private companion object {
-        const val STATE_SCHEMA = 1L
+        const val LEGACY_STATE_SCHEMA = 1L
+        const val STATE_SCHEMA = 2L
+        val SIGNED_STATE_FIELDS = setOf("source", "packageSha256", "publisherKeySha256")
         const val MARKER_FILE = ".cem-install-store"
         const val MARKER_CONTENT = "CEM-INSTALL-STORE 1\n"
         const val STATE_FILE = "state.json"

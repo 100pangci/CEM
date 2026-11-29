@@ -23,6 +23,8 @@ internal class InstalledExtension internal constructor(
     val generation: Long,
     internal val snapshotName: String,
     internal val keyFingerprint: String?,
+    val source: InstallSource,
+    val verifiedRelease: VerifiedRelease?,
     private val files: Map<String, ByteArray>,
     private val limits: InstallLimits,
 ) {

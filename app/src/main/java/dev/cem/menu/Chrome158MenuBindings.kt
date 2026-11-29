@@ -1,6 +1,7 @@
 package dev.cem.menu
 
 import android.content.Context
+import dev.cem.runtime.install.crx.ChromeWebStore
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
@@ -181,6 +182,23 @@ internal class Chrome158MenuBindings(private val classLoader: ClassLoader) {
     fun tab(delegate: Any): Any? = providerGet.invoke(providerField.get(delegate))
 
     fun tabIsIncognito(tab: Any): Boolean = isIncognito.invoke(tab) == true
+
+    private val tabUrl by lazy {
+        tabClass.getMethod("getUrl").also {
+            check(!Modifier.isStatic(it.modifiers) && it.returnType === cls("org.chromium.url.GURL"))
+        }
+    }
+    private val canonicalUrl by lazy {
+        // GURL.k() is the checked canonical spec accessor on the audited base DEX.
+        tabUrl.returnType.getMethod("k").also {
+            check(!Modifier.isStatic(it.modifiers) && it.returnType === String::class.java)
+        }
+    }
+
+    fun storePageId(tab: Any): String? {
+        val url = tabUrl.invoke(tab) ?: return null
+        return (canonicalUrl.invoke(url) as? String)?.let(ChromeWebStore::detailPageId)
+    }
 
     /** The delegate context is the ChromeTabbedActivity for the menu being built. */
     fun activity(delegate: Any): android.app.Activity? = contextField.get(delegate) as? android.app.Activity

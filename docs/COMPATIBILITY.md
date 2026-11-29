@@ -2,6 +2,26 @@
 
 术语：**通过**须附对应运行环境；**未验证**表示没有对应环境证据；**未实现**表示没有对外实现；**非目标**不做兼容承诺。源码声明不进入“通过”栏。
 
+## Phase 2 · Android 交付边界
+
+| 能力 | 状态 |
+|---|---|
+| ZIP、Unpacked、签名 CRX3 | 可导入严格 MV3 子集；内容只进入 CEM，来源分别记录。CRX2 不支持。 |
+| Chrome Web Store | 指定 Chrome 构建的原生扩展面板支持官方详情页预填、链接／ID、获取、预览和确认；结果保存至 CEM 安装库。独立 App 支持分享预填及手动检查更新。官方详情页按钮和 Chrome 执行未接通。 |
+| Android Native | Chromium `id_util` 独立原生构建，JNI 仅用于诊断自检；不链接宿主。 |
+| 同进程 CDP | Play Stable `158.0.8127.42` ARM64 的 Debug 固定夹具已通过：同进程 UID/PID 核对、临时 context、顶层首脚本与刷新、命名隔离世界消息、主世界不可见。生产关闭，不计为扩展执行。 |
+| `chrome.runtime` / `chrome.storage.local` | 既有离线测试 Host 已通过；Android Chrome 生产未安装绑定。官方 Schema 提取不等于实现。 |
+| 其他 API、资源 origin、Popup、Options、MV3 Worker、消息 | 未实现。第三方扩展在原版 Android Chrome 的真实执行未验证。 |
+
+### 第三方原版扩展的验收边界
+
+| 扩展 | 原样包的静态证据（未执行） | Chrome 中的功能验收 |
+|---|---|---|
+| AdGuard `5.6.2.9` | MV3 Worker、Popup、`<all_urls>`、55 个 DNR 规则集 | 未通过验收。用受控站点比较命中规则与未命中请求；命中请求不得到达服务端，关闭扩展后应恢复。不以 DOM 隐藏代替网络拦截。 |
+| Tampermonkey `5.5.1` | MV3 Worker、Options、`userScripts`、`scripting`、`offscreen` 等 | 未通过验收。通过原版扩展的 UI 安装受控用户脚本，匹配站点应执行，排除站点不应执行；重启后应保留，禁用或撤权后新文档不应执行。不以 CEM 直接注入替代。 |
+
+[真机安装预览审计](evidence/phase2-first-slice.md#共享-runtime-与目标扩展真机复验)中，两款原版包均通过验签，但 AdGuard 触发安装资源上限，Tampermonkey 的清单超出已实现子集，两款均未进入执行阶段。修复安装限制也不能替代浏览器提供可信的扩展身份、页面权限和生命周期。签名预览、CEM 启停及 Debug 夹具不是功能通过的证据。
+
 ## Phase 1.5 · Android 管理面与执行能力
 
 | 功能 | 范围 |

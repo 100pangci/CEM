@@ -6,15 +6,18 @@ import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.cem.manager.HostStatus
+import dev.cem.manager.ImportPreview
 import dev.cem.manager.ManagedExtension
 import dev.cem.manager.ManagerRepository
 import dev.cem.manager.managerErrorCode
 import dev.cem.probe.BuildConfig
 import dev.cem.probe.R
+import dev.cem.runtime.install.nativebridge.ExtensionIdNative
 import java.io.IOException
 import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -58,6 +61,7 @@ internal class CemViewModel(application: Application) : AndroidViewModel(applica
 
     private var prepareSerial = 0L
     private var prepareActive = false
+    private var prepareJob: Job? = null
 
     init {
         refreshAll()
@@ -86,22 +90,66 @@ internal class CemViewModel(application: Application) : AndroidViewModel(applica
     }
 
     fun prepare(uri: Uri, isDirectory: Boolean, updateId: String?) {
+        startPrepare(
+            isDirectory = isDirectory,
+            updateId = updateId,
+            storeReference = null,
+        ) {
+            repository.prepare(uri, isDirectory, updateId)
+        }
+    }
+
+    /**
+     * Starts a Chrome Web Store preview. This must be reached only after an
+     * explicit user action: text received from an Android share intent is only
+     * a draft and never calls this method by itself. The reference is reduced
+     * to a canonical store id before the manager performs any network request.
+     */
+    fun prepareStore(reference: String, updateId: String? = null) {
+        val storeId = StoreReference.parse(reference)
+        if (storeId == null) {
+            mutableEvents.tryEmit(UiEvent.Message(app.getString(R.string.store_dialog_invalid)))
+            return
+        }
+        startPrepare(
+            isDirectory = false,
+            updateId = updateId,
+            storeReference = storeId,
+        ) {
+            repository.prepareStore(storeId, updateId)
+        }
+    }
+
+    private fun startPrepare(
+        isDirectory: Boolean,
+        updateId: String?,
+        storeReference: String?,
+        action: suspend () -> ImportPreview,
+    ) {
         if (isImportBusy()) {
             notifyImportBusy()
             return
         }
         val serial = ++prepareSerial
         prepareActive = true
-        mutableImport.value = ImportUiState.Preparing(serial, isDirectory, updateId)
-        viewModelScope.launch {
+        mutableImport.value = ImportUiState.Preparing(serial, isDirectory, updateId, storeReference)
+        prepareJob = viewModelScope.launch {
             try {
-                val preview = repository.prepare(uri, isDirectory, updateId)
+                val preview = action()
                 val current = mutableImport.value
                 if (current is ImportUiState.Preparing && current.serial == serial) {
+                    // Store updates keep currently granted permissions checked
+                    // by default; other imports still start with no grants.
+                    val preserved = if (storeReference != null && updateId != null) {
+                        preview.existingGrants intersect preview.requestedPermissions
+                    } else {
+                        emptySet()
+                    }
                     mutableImport.value = ImportUiState.Ready(
                         preview = preview,
-                        selectedGrants = emptySet(),
+                        selectedGrants = preserved,
                         isDirectory = isDirectory,
+                        storeReference = storeReference,
                     )
                 } else {
                     runCatching { repository.cancel(preview.token) }
@@ -111,14 +159,22 @@ internal class CemViewModel(application: Application) : AndroidViewModel(applica
             } catch (exception: Exception) {
                 val current = mutableImport.value
                 if (current is ImportUiState.Preparing && current.serial == serial) {
-                    mutableImport.value = ImportUiState.Failed(
-                        code = managerErrorCode(exception),
-                        isDirectory = isDirectory,
-                        updateId = updateId,
-                    )
+                    val code = managerErrorCode(exception)
+                    if (storeReference != null && updateId != null && isStoreUpToDateCode(code)) {
+                        mutableImport.value = ImportUiState.Idle
+                        mutableEvents.emit(UiEvent.Message(app.getString(R.string.store_up_to_date)))
+                    } else {
+                        mutableImport.value = ImportUiState.Failed(
+                            code = code,
+                            isDirectory = isDirectory,
+                            updateId = updateId,
+                            storeReference = storeReference,
+                        )
+                    }
                 }
             } finally {
                 prepareActive = false
+                prepareJob = null
             }
         }
     }
@@ -146,6 +202,7 @@ internal class CemViewModel(application: Application) : AndroidViewModel(applica
             preview = current.preview,
             selectedGrants = current.selectedGrants,
             isDirectory = current.isDirectory,
+            storeReference = current.storeReference,
         )
         viewModelScope.launch {
             try {
@@ -165,6 +222,7 @@ internal class CemViewModel(application: Application) : AndroidViewModel(applica
                     code = managerErrorCode(exception),
                     isDirectory = current.isDirectory,
                     updateId = current.preview.updateId,
+                    storeReference = current.storeReference,
                 )
             }
         }
@@ -175,6 +233,8 @@ internal class CemViewModel(application: Application) : AndroidViewModel(applica
         when (current) {
             ImportUiState.Idle, is ImportUiState.Submitting -> Unit
             is ImportUiState.Preparing -> {
+                prepareJob?.cancel()
+                prepareJob = null
                 prepareSerial++
                 mutableImport.value = ImportUiState.Idle
             }
@@ -218,7 +278,8 @@ internal class CemViewModel(application: Application) : AndroidViewModel(applica
         viewModelScope.launch {
             try {
                 mutableChrome.value = queryChromeInstall(app.packageManager)
-                val document = DiagnosticsReport.render(snapshot())
+                val nativeStatus = withContext(Dispatchers.IO) { nativeIdSelfTest() }
+                val document = DiagnosticsReport.render(snapshot().copy(nativeCrxIdSelfTest = nativeStatus))
                 val bytes = document.toByteArray(Charsets.UTF_8)
                 val written = withContext(Dispatchers.IO) {
                     val output = app.contentResolver.openOutputStream(uri, "wt")
@@ -261,6 +322,18 @@ internal class CemViewModel(application: Application) : AndroidViewModel(applica
                 mutableBusyIds.update { it - id }
             }
         }
+    }
+
+    private fun nativeIdSelfTest(): String = try {
+        val expected = "lkhibglpipabmpokebebeanofnkocccd"
+        when {
+            !ExtensionIdNative.isAvailable -> "NOT_AVAILABLE"
+            ExtensionIdNative.deriveExtensionId("abc".toByteArray()) == expected &&
+                ExtensionIdNative.isValidExtensionId(expected) == true -> "PASSED"
+            else -> "FAILED"
+        }
+    } catch (_: LinkageError) {
+        "FAILED"
     }
 
     private fun snapshot(): DiagnosticsSnapshot {

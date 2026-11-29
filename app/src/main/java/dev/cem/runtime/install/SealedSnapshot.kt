@@ -1,12 +1,12 @@
 package dev.cem.runtime.install
 
+import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.EOFException
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
 import java.nio.channels.Channels
 import java.nio.channels.FileChannel
@@ -136,8 +136,19 @@ internal object SealedSnapshot {
             if (attributes.size() < MAGIC.size.toLong() + TRAILER_BYTES) {
                 throw corrupt("snapshot is truncated")
             }
-            val bytes = readAllBounded(source, limits.maxSnapshotBytes)
-            return decode(bytes, limits)
+            return FileChannel.open(source, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS).use { channel ->
+                val size = channel.size()
+                if (size !in (MAGIC.size + 8L + TRAILER_BYTES)..limits.maxSnapshotBytes) {
+                    throw corrupt("snapshot size is invalid")
+                }
+                val raw = DataInputStream(BufferedInputStream(Channels.newInputStream(channel), 64 * 1024))
+                val body = SnapshotBody(raw, size - TRAILER_BYTES)
+                val files = decode(DataInputStream(body), body, limits)
+                val expectedTrailer = raw.readInt().toLong() and 0xFFFF_FFFFL
+                if (expectedTrailer != body.crc.value) throw corrupt("snapshot checksum does not match")
+                if (raw.read() != -1) throw corrupt("snapshot has trailing data")
+                files
+            }
         } catch (exception: InstallException) {
             throw exception
         } catch (exception: IOException) {
@@ -155,101 +166,77 @@ internal object SealedSnapshot {
         }
     }
 
-    private fun decode(bytes: ByteArray, limits: InstallLimits): Map<String, ByteArray> {
-        if (bytes.size < MAGIC.size + TRAILER_BYTES) throw corrupt("snapshot is truncated")
-        val contentLength = bytes.size - TRAILER_BYTES
-        val expectedTrailer = readInt(bytes, contentLength).toLong() and 0xFFFF_FFFFL
-        val actualTrailer = InstallSupport.crc32(bytes, 0, contentLength)
-        if (expectedTrailer != actualTrailer) {
-            throw corrupt("snapshot checksum does not match")
-        }
-
+    private fun decode(input: DataInputStream, body: SnapshotBody, limits: InstallLimits): Map<String, ByteArray> {
         val builder = FileSetBuilder(limits)
+        var payloadRemaining = limits.maxTotalBytes
         try {
-            DataInputStream(ByteArrayInputStream(bytes, 0, contentLength)).use { input ->
-                val magic = ByteArray(MAGIC.size)
-                input.readFully(magic)
-                if (!magic.contentEquals(MAGIC)) throw corrupt("snapshot magic is invalid")
-                val version = input.readInt()
-                if (version != VERSION) throw corrupt("unsupported snapshot version $version")
-                val count = input.readInt()
-                if (count < 0 || count > limits.maxEntries) {
-                    throw corrupt("snapshot entry count is invalid")
+            val magic = ByteArray(MAGIC.size)
+            input.readFully(magic)
+            if (!magic.contentEquals(MAGIC)) throw corrupt("snapshot magic is invalid")
+            val version = input.readInt()
+            if (version != VERSION) throw corrupt("unsupported snapshot version $version")
+            val count = input.readInt()
+            if (count !in 0..limits.maxEntries) throw corrupt("snapshot entry count is invalid")
+            repeat(count) {
+                val pathLength = input.readInt()
+                if (pathLength !in 1..limits.maxPathChars * 4 || pathLength > body.remaining) {
+                    throw corrupt("snapshot path length is invalid")
                 }
-                repeat(count) {
-                    val pathLength = input.readInt()
-                    if (pathLength <= 0 || pathLength > limits.maxPathChars * 4) {
-                        throw corrupt("snapshot path length is invalid")
-                    }
-                    val pathBytes = ByteArray(pathLength)
-                    input.readFully(pathBytes)
-                    val path = InstallSupport.decodeUtf8(
-                        pathBytes,
-                        InstallFailure.CORRUPT_STATE,
-                        "snapshot path",
-                    )
-                    val normalized = try {
-                        InstallPaths.normalizeFilePath(path, limits)
-                    } catch (exception: InstallException) {
-                        throw corrupt("snapshot path is invalid", exception)
-                    }
-                    if (normalized != path) throw corrupt("snapshot path is ambiguous")
+                val pathBytes = ByteArray(pathLength)
+                input.readFully(pathBytes)
+                val path = InstallSupport.decodeUtf8(pathBytes, InstallFailure.CORRUPT_STATE, "snapshot path")
+                if (InstallPaths.normalizeFilePath(path, limits) != path) throw corrupt("snapshot path is ambiguous")
 
-                    val dataLength = input.readInt()
-                    if (dataLength < 0 || dataLength.toLong() > limits.maxEntryBytes) {
-                        throw corrupt("snapshot entry length is invalid")
-                    }
-                    val expectedCrc = input.readInt().toLong() and 0xFFFF_FFFFL
-                    val data = ByteArray(dataLength)
-                    input.readFully(data)
-                    if (InstallSupport.crc32(data) != expectedCrc) {
-                        throw corrupt("snapshot entry checksum does not match")
-                    }
-                    builder.addFile(path, data)
-                }
-                if (input.available() != 0) throw corrupt("snapshot has trailing data")
+                val dataLength = input.readInt()
+                val expectedCrc = input.readInt().toLong() and 0xFFFF_FFFFL
+                if (dataLength < 0 || dataLength > limits.maxEntryBytes ||
+                    dataLength > payloadRemaining || dataLength > body.remaining
+                ) throw corrupt("snapshot entry length is invalid")
+                payloadRemaining -= dataLength
+                val data = ByteArray(dataLength)
+                input.readFully(data)
+                if (InstallSupport.crc32(data) != expectedCrc) throw corrupt("snapshot entry checksum does not match")
+                builder.addFile(path, data)
             }
+            if (body.remaining != 0L) throw corrupt("snapshot has trailing data")
         } catch (exception: InstallException) {
             if (exception.failure == InstallFailure.CORRUPT_STATE) throw exception
             throw corrupt("snapshot is malformed", exception)
         } catch (exception: EOFException) {
             throw corrupt("snapshot is truncated", exception)
-        } catch (exception: IOException) {
-            throw corrupt("snapshot is malformed", exception)
         }
 
-        if (!builder.contains("manifest.json")) {
-            throw corrupt("snapshot does not contain manifest.json")
-        }
+        if (!builder.contains("manifest.json")) throw corrupt("snapshot does not contain manifest.json")
         return builder.build()
     }
 
-    private fun readAllBounded(source: Path, maxBytes: Long): ByteArray {
-        Files.newInputStream(
-            source,
-            StandardOpenOption.READ,
-            LinkOption.NOFOLLOW_LINKS,
-        ).use { input ->
-            val initial = minOf(maxBytes, 64L * 1024L).toInt()
-            val output = ByteArrayOutputStream(initial)
-            val buffer = ByteArray(16 * 1024)
-            var total = 0L
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                total += read
-                if (total > maxBytes) throw corrupt("snapshot exceeds the read limit")
-                output.write(buffer, 0, read)
+    /** A length-bounded stream that checksums only the body, excluding the four-byte trailer. */
+    private class SnapshotBody(private val source: InputStream, size: Long) : InputStream() {
+        val crc = CRC32()
+        var remaining = size
+            private set
+
+        override fun read(): Int {
+            if (remaining == 0L) return -1
+            val value = source.read()
+            if (value >= 0) {
+                crc.update(value)
+                remaining--
             }
-            return output.toByteArray()
+            return value
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            if (length == 0) return 0
+            if (remaining == 0L) return -1
+            val received = source.read(buffer, offset, minOf(length.toLong(), remaining).toInt())
+            if (received > 0) {
+                crc.update(buffer, offset, received)
+                remaining -= received
+            }
+            return received
         }
     }
-
-    private fun readInt(bytes: ByteArray, offset: Int): Int =
-        (bytes[offset].toInt() and 0xFF shl 24) or
-            (bytes[offset + 1].toInt() and 0xFF shl 16) or
-            (bytes[offset + 2].toInt() and 0xFF shl 8) or
-            (bytes[offset + 3].toInt() and 0xFF)
 
     private fun corrupt(message: String, cause: Throwable? = null): InstallException =
         InstallException(InstallFailure.CORRUPT_STATE, message, cause)
