@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "CEM Storage Fixture",
+  "version": "1.0",
+  "permissions": ["storage"],
+  "content_scripts": [{
+    "matches": ["http://localhost/*", "http://127.0.0.1/*"],
+    "js": ["content.js"],
+    "run_at": "document_idle"
+  }]
+}

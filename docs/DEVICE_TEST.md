@@ -1,5 +1,11 @@
 # Play Stable ARM64 取证与真机验收
 
+## Phase 1：本地 Runtime 复现（无需设备）
+
+需要 JDK 21、Android SDK 36、Build Tools 36、Node.js 24。运行 `./gradlew testDebugUnitTest --tests dev.cem.runtime.RuntimeFixtureTest`。JVM 将仓库自带的三个扩展夹具打成临时 ZIP，使用同一个 Runtime 调度接口执行，并以新的 Runtime 实例复验安装记录和配置。不会启动 Chrome、修改转发或改变 Chrome 数据。不能把此结果写入真机支持矩阵。
+
+本轮 `adb devices` 未列出设备；以下历史真机操作的多 World、设备侧残留转发、BFCache、OOPIF 和性能均未复跑。
+
 ## Phase 0.5：Java RFH 和官方 ADB CDP 分开验收
 
 以下仅适用于独占、解锁且亮屏的 Android 17 ARM64 测试机和 `158.0.8127.42`。Java 夹具会冷启动 Chrome，先保存尚未提交的页面输入；不清除浏览数据。Debug 模块仍用 `dev.cem.probe`，需先启用 LSPosed 对 Chrome Stable 主进程的作用域。

@@ -37,7 +37,7 @@ class MatchPattern private constructor(
     val source: String,
     private val schemes: Set<String>,
     private val hostRule: HostRule,
-    private val pathRegex: Regex,
+    private val pathPattern: PathPattern,
 ) {
     fun matches(url: String): Boolean {
         val uri = try {
@@ -53,7 +53,27 @@ class MatchPattern private constructor(
         if (!matchesHost(rawHost)) return false
 
         val path = uri.rawPath?.takeIf { it.isNotEmpty() } ?: "/"
-        return pathRegex.matches(path)
+        return pathPattern.matches(path)
+    }
+
+    /** Compare ordered literal chunks, without regex backtracking on attacker-controlled URLs. */
+    private class PathPattern(private val chunks: List<String>) {
+        fun matches(path: String): Boolean {
+            if (chunks.size == 1) return path == chunks[0]
+            val prefix = chunks.first()
+            val suffix = chunks.last()
+            val end = path.length - suffix.length
+            if (end < prefix.length || !path.startsWith(prefix) || !path.endsWith(suffix)) return false
+            var cursor = prefix.length
+            for (index in 1 until chunks.lastIndex) {
+                val chunk = chunks[index]
+                if (chunk.isEmpty()) continue
+                val position = path.indexOf(chunk, cursor)
+                if (position < 0 || position + chunk.length > end) return false
+                cursor = position + chunk.length
+            }
+            return true
+        }
     }
 
     private fun matchesHost(rawHost: String): Boolean {
@@ -192,7 +212,7 @@ class MatchPattern private constructor(
             }
         }
 
-        private fun compilePath(path: String): Regex {
+        private fun compilePath(path: String): PathPattern {
             if (!path.startsWith("/")) {
                 fail(MatchPatternErrorCode.INVALID_PATH, "path must start with '/'")
             }
@@ -202,33 +222,7 @@ class MatchPattern private constructor(
             if (path.contains('?') || path.contains('#')) {
                 fail(MatchPatternErrorCode.INVALID_PATH, "match patterns cannot contain query or fragment syntax")
             }
-
-            val regex = StringBuilder("^")
-            val literal = StringBuilder()
-
-            fun flushLiteral() {
-                if (literal.isNotEmpty()) {
-                    regex.append(Regex.escape(literal.toString()))
-                    literal.setLength(0)
-                }
-            }
-
-            for (character in path) {
-                if (character == '*') {
-                    flushLiteral()
-                    regex.append(".*")
-                } else {
-                    literal.append(character)
-                }
-            }
-            flushLiteral()
-            regex.append('$')
-
-            return try {
-                Regex(regex.toString())
-            } catch (_: IllegalArgumentException) {
-                fail(MatchPatternErrorCode.INVALID_PATH, "invalid path pattern")
-            }
+            return PathPattern(path.split('*'))
         }
 
         private fun isAsciiAlphaNumeric(character: Char): Boolean =

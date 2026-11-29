@@ -140,11 +140,24 @@ class ManifestParserTest {
     @Test
     fun rejectsUnknownAndUnsupportedTopLevelFields() {
         val issues = rejected(
-            """{"manifest_version":3,"name":"X","version":"1","permissions":[],"mystery":true}""",
+            """{"manifest_version":3,"name":"X","version":"1","host_permissions":[],"mystery":true}""",
         )
 
-        assertHas(issues, "$.permissions", ManifestIssueCode.UNSUPPORTED_FIELD)
+        assertHas(issues, "$.host_permissions", ManifestIssueCode.UNSUPPORTED_FIELD)
         assertHas(issues, "$.mystery", ManifestIssueCode.UNKNOWN_FIELD)
+    }
+
+    @Test
+    fun acceptsOnlySupportedPermissionsAndRejectsAmbiguousJson() {
+        val prefix = """{"manifest_version":3,"name":"X","version":"1","""
+        assertEquals(setOf("storage"), accepted(prefix + """"permissions":["storage"]}""").permissions)
+        assertHas(rejected(prefix + """"permissions":["tabs"]}"""),
+            "$.permissions[0]", ManifestIssueCode.UNSUPPORTED_VALUE)
+        assertHas(rejected(prefix + """"key":"not-der"}"""), "$.key", ManifestIssueCode.INVALID_VALUE)
+        assertHas(rejected(prefix + """"name":"Y"}"""), "$", ManifestIssueCode.DUPLICATE_KEY)
+        assertHas(rejected(prefix + """"content_scripts":[{"js":[],"js":[]}]}"""), "$", ManifestIssueCode.DUPLICATE_KEY)
+        assertHas(rejected(prefix + """"content_scripts":${"[".repeat(5000)}null${"]".repeat(5000)}}"""),
+            "$", ManifestIssueCode.LIMIT_EXCEEDED)
     }
 
     @Test
@@ -376,11 +389,11 @@ class ManifestParserTest {
     @Test
     fun reportsMultipleIndependentIssues() {
         val issues = rejected(
-            """{"manifest_version":3,"name":"","version":"1","permissions":[],"content_scripts":[{"matches":[],"js":[],"run_at":"soon"}]}""",
+            """{"manifest_version":3,"name":"","version":"1","optional_permissions":[],"content_scripts":[{"matches":[],"js":[],"run_at":"soon"}]}""",
         )
 
         assertHas(issues, "$.name", ManifestIssueCode.INVALID_VALUE)
-        assertHas(issues, "$.permissions", ManifestIssueCode.UNSUPPORTED_FIELD)
+        assertHas(issues, "$.optional_permissions", ManifestIssueCode.UNSUPPORTED_FIELD)
         assertHas(issues, "$.content_scripts[0].matches", ManifestIssueCode.INVALID_VALUE)
         assertHas(issues, "$.content_scripts[0].js", ManifestIssueCode.INVALID_VALUE)
         assertHas(issues, "$.content_scripts[0].run_at", ManifestIssueCode.INVALID_VALUE)

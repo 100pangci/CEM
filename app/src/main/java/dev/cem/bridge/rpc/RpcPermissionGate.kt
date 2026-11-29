@@ -23,38 +23,50 @@ class RpcPermissionGate(
     private val audit: RpcAuditSink = RpcAuditSink.NONE,
 ) {
     fun dispatch(ingress: HostIngress, payload: UntrustedJsPayload): RpcDispatchResult {
-        val evaluation = contexts.withLock { evaluateLocked(ingress, payload) }
-        evaluation.auditReason?.let { reason ->
-            try {
-                audit.onRejected(RpcAuditEvent(reason))
-            } catch (_: Exception) {
-                // An audit sink failure must not turn a rejection into a page-visible crash.
-            }
+        val evaluation = contexts.withLock {
+            val denial = checkLocked(ingress, charge = true)
+            if (denial == null) decodeEcho(payload) else rejected(errorFor(denial), denial)
         }
+        evaluation.auditReason?.let(::reportDenial)
         return evaluation.result
     }
 
-    private fun evaluateLocked(
+    /** Internal, typed authorization for a fixed runtime handler. Check and effect share the lock. */
+    internal fun <T : Any> withAuthorized(
         ingress: HostIngress,
-        payload: UntrustedJsPayload,
-    ): Evaluation {
+        onRejected: (RpcError) -> T,
+        operation: (LeaseBinding) -> T,
+    ): T {
+        val (result, denial) = contexts.withLock {
+            val reason = checkLocked(ingress, charge = true)
+            if (reason == null) operation(ingress.binding) to null else null to reason
+        }
+        if (result != null) return result
+        return onRejected(errorFor(checkNotNull(denial))).also { reportDenial(denial) }
+    }
+
+    internal fun canDeliver(ingress: HostIngress): Boolean =
+        contexts.withLock { checkLocked(ingress, charge = false) == null }
+
+    private fun checkLocked(ingress: HostIngress, charge: Boolean): RpcRejectReason? {
         val now = contexts.nowLocked()
-        if (now < 0L) {
-            return rejected(RpcError.INTERNAL, RpcRejectReason.CLOCK_INVALID)
+        return when (val authorization = contexts.authorizeLocked(ingress, now)) {
+            is ContextAuthorization.Rejected -> authorization.reason
+            is ContextAuthorization.Authorized -> if (charge &&
+                !contexts.consumeRateLocked(authorization.record, now, limits.rateLimit)
+            ) RpcRejectReason.RATE_LIMITED else null
         }
+    }
 
-        when (val authorization = contexts.authorizeLocked(ingress, now)) {
-            is ContextAuthorization.Rejected -> {
-                val reason = authorization.reason
-                return rejected(errorFor(reason), reason)
-            }
-            is ContextAuthorization.Authorized -> {
-                if (!contexts.consumeRateLocked(authorization.record, now, limits.rateLimit)) {
-                    return rejected(RpcError.RATE_LIMITED, RpcRejectReason.RATE_LIMITED)
-                }
-            }
+    private fun reportDenial(reason: RpcRejectReason) {
+        try {
+            audit.onRejected(RpcAuditEvent(reason))
+        } catch (_: Exception) {
+            // An audit sink failure must not turn a rejection into a page-visible crash.
         }
+    }
 
+    private fun decodeEcho(payload: UntrustedJsPayload): Evaluation {
         val decoded = try {
             RpcRequestCodec.decode(payload, limits)
         } catch (_: Exception) {

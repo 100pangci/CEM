@@ -1,5 +1,11 @@
 # 源码与官方安装包证据
 
+## Phase 1：宿主接入判据
+
+已复核项目内 [Phase 0.5 传输取证](evidence/phase05-android-cdp.md)。既有 ADB 成功不能推出进程内路径；同 UID 通过 socket 检查也不证明端点属于 CEM 或将权限限制在单个扩展文档。没有独立证据证明可保证所有权、调用方受限和不扩大调试暴露，本轮不启用该路，不修改认证、不新增私有 JNI 或 ABI 接入。`LocalDOMWindow` 复用造成的同源直开首次注入缺口原样保留。
+
+ID 可参考固定版本的 [Chromium `crx_file::id_util`](https://chromium.googlesource.com/chromium/src/+/refs/tags/158.0.8127.42/components/crx_file/id_util.cc)：SHA-256 前 128 位以 `a`–`p` 编码；公钥 ID 和未签名本地内容可信度必须独立。API 目前为手写子集；固定 schema 可用于生成声明和参数校验，不能生成授权、持久化或消息接收行为。
+
 ## Phase 0.5：目标 APK 和固定版本的差异
 
 - 固定 [`158.0.8127.42`](https://chromium.googlesource.com/chromium/src/+/refs/tags/158.0.8127.42/)：[Java 接口](https://chromium.googlesource.com/chromium/src/+/refs/tags/158.0.8127.42/content/public/android/java/src/org/chromium/content_public/browser/RenderFrameHost.java#267) 有 `int worldId`；[JNI 实现](https://chromium.googlesource.com/chromium/src/+/refs/tags/158.0.8127.42/content/browser/renderer_host/render_frame_host_android.cc#307) 把它交给 RFH，调用要求浏览器 UI 线程及已提交 frame。实际 `split_chrome.apk!classes.dex` 的双参方法实现则调用 `J.N.VIJOO`，参数含固定 World `4`。模块只走已验证的 Java 方法，不直接调用 `J.N` 或 native 指针。`split_on_demand.apk` 有三个直接调用该方法的 Chrome 代码位置（`gge`、`oz9`、`sfc`）；不能把这个 World 当作 CEM 独占，也不能据此确认这些功能在夹具中被调用。

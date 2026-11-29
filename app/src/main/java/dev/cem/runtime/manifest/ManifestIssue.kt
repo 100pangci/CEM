@@ -3,6 +3,7 @@ package dev.cem.runtime.manifest
 /** Stable, machine-readable reason for rejecting a manifest. */
 enum class ManifestIssueCode {
     INVALID_JSON,
+    DUPLICATE_KEY,
     LIMIT_EXCEEDED,
     MISSING_FIELD,
     WRONG_TYPE,

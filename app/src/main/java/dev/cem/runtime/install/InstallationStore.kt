@@ -1,0 +1,1090 @@
+package dev.cem.runtime.install
+
+import dev.cem.bridge.rpc.ExtensionInstallation
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.CopyOption
+import java.nio.file.FileAlreadyExistsException
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.PosixFileAttributeView
+import java.nio.file.attribute.PosixFilePermission
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+
+/**
+ * Offline, browser-independent installation registry and immutable snapshot store.
+ *
+ * ## Contract
+ * - [root] must already exist, must be a directory, must not be a symbolic link,
+ *   and should be owned by the calling application. On filesystems that expose
+ *   POSIX permissions, group/other write access is rejected.
+ * - The root is single-owner: one [InstallationStore] instance (or process) at a
+ *   time. Operations are serialized in-process, but no cross-process lock is
+ *   taken. A second writer can break transactional assumptions.
+ * - Untrusted payload paths are never used as filesystem paths. An entire
+ *   payload lives in one sealed, length-bounded snapshot file.
+ * - `installUnpacked` additionally requires [java.nio.file.SecureDirectoryStream]
+ *   and a private staging directory; it fails closed on filesystems without
+ *   race-free directory handles.
+ *
+ * ## Updates and revocation
+ * - New installs start disabled. The host enables them explicitly with [setEnabled].
+ * - A new revision rotates `identity.installationId`, increments
+ *   [InstalledExtension.generation] and must have a strictly greater numeric version.
+ * - Enabling/disabling increments [InstalledExtension.generation] without rotating identity,
+ *   so the runtime can revoke leases bound to the old generation.
+ * - A failed install/update commits nothing. The previous revision remains active.
+ *
+ * No network, no execution of extension code and no Android host integration.
+ */
+internal class InstallationStore(
+    root: Path,
+    private val limits: InstallLimits = InstallLimits(),
+) {
+    private val lock = Any()
+    private val root: Path
+    private val extensionsDir: Path
+    private val tmpDir: Path
+    private val trashDir: Path
+
+    init {
+        val candidate = root.toAbsolutePath().normalize()
+        if (Files.isSymbolicLink(candidate) ||
+            !Files.isDirectory(candidate, LinkOption.NOFOLLOW_LINKS)
+        ) {
+            throw InstallException(
+                InstallFailure.INVALID_ROOT,
+                "store root must be an existing directory",
+            )
+        }
+        val real = try {
+            candidate.toRealPath()
+        } catch (exception: IOException) {
+            throw InstallException(
+                InstallFailure.INVALID_ROOT,
+                "store root cannot be resolved",
+                exception,
+            )
+        }
+        requirePrivateDirectory(real)
+        this.root = real
+        this.extensionsDir = ensureChildDirectory(real, "extensions")
+        this.tmpDir = ensureChildDirectory(real, "tmp")
+        this.trashDir = ensureChildDirectory(real, "trash")
+        initializeMarker()
+        synchronized(lock) { recover() }
+    }
+
+    /**
+     * Installs or updates from a ZIP stream. The stream is caller-owned and is
+     * not closed. `updateId` is a trusted host-supplied identifier of an
+     * existing extension; it is required to update an already-installed id.
+     */
+    fun installZip(
+        input: InputStream,
+        grantedPermissions: Set<String> = emptySet(),
+        updateId: String? = null,
+    ): InstalledExtension = synchronized(lock) {
+        val targetId = updateId?.let(InstallPaths::requireExtensionId)
+        val files = ZipArchiveReader.read(input, limits)
+        installFiles(files, grantedPermissions, targetId)
+    }
+
+    /**
+     * Installs or updates from a private unpacked staging directory.
+     *
+     * Fails closed with [InstallFailure.UNSUPPORTED_SOURCE] unless the
+     * filesystem provides [java.nio.file.SecureDirectoryStream]. Symlinks and
+     * non-regular entries are rejected. See the class contract for the
+     * single-owner and staging restrictions.
+     */
+    fun installUnpacked(
+        directory: Path,
+        grantedPermissions: Set<String> = emptySet(),
+        updateId: String? = null,
+    ): InstalledExtension = synchronized(lock) {
+        val targetId = updateId?.let(InstallPaths::requireExtensionId)
+        val files = SecureDirectoryArchiveReader.read(directory, limits)
+        installFiles(files, grantedPermissions, targetId)
+    }
+
+    /** Returns all readable installations, sorted by extension id. */
+    fun list(): List<InstalledExtension> = synchronized(lock) {
+        val result = mutableListOf<InstalledExtension>()
+        val stream = try {
+            Files.newDirectoryStream(extensionsDir)
+        } catch (exception: IOException) {
+            throw InstallException(
+                InstallFailure.IO,
+                "cannot list installed extensions",
+                exception,
+            )
+        }
+        stream.use { entries ->
+            for (entry in entries) {
+                val name = entry.fileName?.toString() ?: continue
+                if (!InstallPaths.isExtensionId(name)) continue
+                if (!isExtensionDirectory(entry)) continue
+                val loaded = try {
+                    loadDirectory(name, entry)
+                } catch (_: InstallException) {
+                    null
+                } catch (_: IOException) {
+                    null
+                }
+                if (loaded != null) result += loaded
+            }
+        }
+        result.sortBy { it.id }
+        result
+    }
+
+    /**
+     * Enables or disables an installation. A state change increments
+     * [InstalledExtension.generation]; the runtime must revoke leases bound to
+     * the previous generation.
+     */
+    fun setEnabled(id: String, enabled: Boolean): InstalledExtension = synchronized(lock) {
+        val extensionId = InstallPaths.requireExtensionId(id)
+        val directory = extensionDirectory(extensionId)
+        val current = requireLoad(extensionId, directory)
+        if (current.enabled == enabled) return@synchronized current
+
+        val state = StoredState(
+            extensionId = extensionId,
+            installationId = current.identity.installationId,
+            generation = incrementGeneration(current.generation),
+            enabled = enabled,
+            grantedPermissions = current.grantedPermissions.toSortedSet(),
+            snapshot = current.snapshotName,
+            keyFingerprint = current.keyFingerprint,
+        )
+        val updated = InstalledExtension(
+            identity = current.identity,
+            manifest = current.manifest,
+            manifestJson = current.manifestJson,
+            enabled = enabled,
+            grantedPermissions = current.grantedPermissions,
+            generation = state.generation,
+            snapshotName = current.snapshotName,
+            keyFingerprint = current.keyFingerprint,
+            files = current.files(),
+            limits = limits,
+        )
+        writeState(directory, state)
+        return@synchronized updated
+    }
+
+    /** Removes an installation. The id must currently exist. */
+    fun uninstall(id: String) = synchronized(lock) {
+        val extensionId = InstallPaths.requireExtensionId(id)
+        val directory = extensionDirectory(extensionId)
+        if (!isExtensionDirectory(directory)) {
+            throw InstallException(
+                InstallFailure.NOT_FOUND,
+                "extension is not installed",
+            )
+        }
+
+        val target = trashDir.resolve("$extensionId-${InstallSupport.randomToken()}")
+        try {
+            atomicMove(directory, target, replace = false)
+        } catch (exception: IOException) {
+            throw InstallException(
+                InstallFailure.IO,
+                "cannot uninstall extension atomically",
+                exception,
+            )
+        }
+        runCatching { deleteTree(target) }
+    }
+
+    private fun installFiles(
+        files: Map<String, ByteArray>,
+        grantedInput: Set<String>,
+        updateId: String?,
+    ): InstalledExtension {
+        val manifestBytes = files[MANIFEST_FILE] ?: throw InstallException(
+            InstallFailure.MISSING_MANIFEST,
+            "payload does not contain manifest.json at its root",
+        )
+        val parsed = InstallSupport.parseManifest(manifestBytes, limits)
+        val keyBytes = InstallSupport.validateKey(parsed.manifest.key, limits)
+        val keyFingerprint = InstallSupport.fingerprint(keyBytes)
+        val granted = InstallSupport.validatePermissions(
+            parsed.manifest.permissions,
+            grantedInput,
+        )
+
+        val existing = if (updateId != null) {
+            val directory = extensionDirectory(updateId)
+            if (!isExtensionDirectory(directory)) {
+                throw InstallException(
+                    InstallFailure.NOT_FOUND,
+                    "extension to update is not installed",
+                )
+            }
+            requireLoad(updateId, directory)
+        } else {
+            null
+        }
+
+        val extensionId: String
+        val installationId: String
+        val generation: Long
+        val enabled: Boolean
+        val previousSnapshot: String?
+        if (existing != null) {
+            if (existing.keyFingerprint != keyFingerprint) {
+                throw InstallException(
+                    InstallFailure.RELEASE_IDENTITY_MISMATCH,
+                    "update does not match the installed release identity",
+                )
+            }
+            if (compareVersions(
+                    parsed.manifest.version.text,
+                    existing.manifest.version.text,
+                ) <= 0
+            ) {
+                throw InstallException(
+                    InstallFailure.VERSION_NOT_NEWER,
+                    "update version must be greater than the installed version",
+                )
+            }
+            extensionId = existing.id
+            if (keyBytes != null &&
+                InstallSupport.deriveExtensionId(keyBytes) != extensionId
+            ) {
+                throw InstallException(
+                    InstallFailure.RELEASE_IDENTITY_MISMATCH,
+                    "update key does not derive the target extension id",
+                )
+            }
+            installationId = InstallSupport.randomInstallationId()
+            generation = incrementGeneration(existing.generation)
+            enabled = existing.enabled
+            previousSnapshot = existing.snapshotName
+        } else {
+            extensionId = if (keyBytes != null) {
+                InstallSupport.deriveExtensionId(keyBytes)
+            } else {
+                randomUnusedExtensionId()
+            }
+            if (Files.exists(extensionDirectory(extensionId), LinkOption.NOFOLLOW_LINKS)) {
+                throw InstallException(
+                    InstallFailure.ALREADY_INSTALLED,
+                    "extension is already installed; pass updateId to update it",
+                )
+            }
+            installationId = InstallSupport.randomInstallationId()
+            generation = 1L
+            // Installs start disabled. Enabling is an explicit host/user action
+            // that also invalidates leases bound to the initial generation.
+            enabled = false
+            previousSnapshot = null
+        }
+
+        val state = StoredState(
+            extensionId = extensionId,
+            installationId = installationId,
+            generation = generation,
+            enabled = enabled,
+            grantedPermissions = granted.toSortedSet(),
+            snapshot = "snapshot-$generation.snap",
+            keyFingerprint = keyFingerprint,
+        )
+        // Build the returned view before committing. A failure after the state
+        // write must not leave the caller without a usable handle, and a commit
+        // must not depend on re-reading state that was just written.
+        val installed = InstalledExtension(
+            identity = ExtensionInstallation(extensionId, installationId),
+            manifest = parsed.manifest,
+            manifestJson = parsed.manifestJson,
+            enabled = enabled,
+            grantedPermissions = granted,
+            generation = generation,
+            snapshotName = state.snapshot,
+            keyFingerprint = keyFingerprint,
+            files = files,
+            limits = limits,
+        )
+        commit(
+            extensionId = extensionId,
+            files = files,
+            state = state,
+            isNew = existing == null,
+            previousSnapshot = previousSnapshot,
+        )
+        return installed
+    }
+
+    private fun commit(
+        extensionId: String,
+        files: Map<String, ByteArray>,
+        state: StoredState,
+        isNew: Boolean,
+        previousSnapshot: String?,
+    ) {
+        val directory = extensionDirectory(extensionId)
+        var createdDirectory = false
+        if (isNew) {
+            try {
+                Files.createDirectory(directory)
+                createdDirectory = true
+            } catch (_: FileAlreadyExistsException) {
+                throw InstallException(
+                    InstallFailure.ALREADY_INSTALLED,
+                    "extension is already installed",
+                )
+            } catch (exception: IOException) {
+                throw InstallException(
+                    InstallFailure.IO,
+                    "cannot create extension directory",
+                    exception,
+                )
+            }
+        } else if (!isExtensionDirectory(directory)) {
+            throw InstallException(
+                InstallFailure.NOT_FOUND,
+                "extension to update is not installed",
+            )
+        }
+
+        val target = directory.resolve(state.snapshot)
+        val temp = try {
+            Files.createTempFile(tmpDir, "snapshot-", ".tmp")
+        } catch (exception: IOException) {
+            if (createdDirectory) runCatching { deleteTree(directory) }
+            throw InstallException(
+                InstallFailure.IO,
+                "cannot allocate a snapshot temporary file",
+                exception,
+            )
+        }
+
+        var committed = false
+        try {
+            SealedSnapshot.write(temp, files, limits)
+            atomicMove(temp, target, replace = false)
+            writeState(directory, state)
+            committed = true
+            if (!isNew && previousSnapshot != null && previousSnapshot != state.snapshot) {
+                runCatching { Files.deleteIfExists(directory.resolve(previousSnapshot)) }
+            }
+        } catch (exception: InstallException) {
+            if (!committed) {
+                runCatching { Files.deleteIfExists(target) }
+                if (createdDirectory) runCatching { deleteTree(directory) }
+            }
+            throw exception
+        } catch (exception: IOException) {
+            if (!committed) {
+                runCatching { Files.deleteIfExists(target) }
+                if (createdDirectory) runCatching { deleteTree(directory) }
+            }
+            throw InstallException(
+                InstallFailure.IO,
+                "cannot commit installation",
+                exception,
+            )
+        } finally {
+            runCatching { Files.deleteIfExists(temp) }
+        }
+    }
+
+    private fun requireLoad(
+        extensionId: String,
+        directory: Path,
+    ): InstalledExtension {
+        if (!isExtensionDirectory(directory)) {
+            throw InstallException(
+                InstallFailure.NOT_FOUND,
+                "extension is not installed",
+            )
+        }
+        return try {
+            loadDirectory(extensionId, directory)
+        } catch (exception: InstallException) {
+            if (exception.failure == InstallFailure.NOT_FOUND) throw exception
+            throw InstallException(
+                InstallFailure.CORRUPT_STATE,
+                "installed extension state is invalid",
+                exception,
+                exception.manifestIssues,
+            )
+        }
+    }
+
+    /**
+     * Loads and re-validates a stored revision. State, snapshot and manifest are
+     * all treated as untrusted on read, even though the root is private.
+     */
+    private fun loadDirectory(
+        extensionId: String,
+        directory: Path,
+    ): InstalledExtension {
+        if (!isExtensionDirectory(directory)) {
+            throw InstallException(
+                InstallFailure.NOT_FOUND,
+                "extension is not installed",
+            )
+        }
+        val statePath = directory.resolve(STATE_FILE)
+        val stateBytes = readBoundedFile(
+            statePath,
+            limits.maxStateBytes.toLong(),
+            InstallFailure.CORRUPT_STATE,
+        )
+        val stateText = InstallSupport.decodeUtf8(
+            stateBytes,
+            InstallFailure.CORRUPT_STATE,
+            "state.json",
+        )
+        val state = parseState(stateText, extensionId)
+        if (state.extensionId != extensionId) {
+            throw corruptState("state extension id does not match its directory")
+        }
+
+        val snapshotPath = directory.resolve(state.snapshot)
+        if (snapshotPath.parent != directory) {
+            throw corruptState("snapshot name escapes the extension directory")
+        }
+        val files = try {
+            SealedSnapshot.read(snapshotPath, limits)
+        } catch (exception: InstallException) {
+            throw corruptState("snapshot is invalid", exception)
+        }
+        val manifestBytes = files[MANIFEST_FILE]
+            ?: throw corruptState("snapshot does not contain manifest.json")
+        val parsed = try {
+            InstallSupport.parseManifest(manifestBytes, limits)
+        } catch (exception: InstallException) {
+            throw corruptState("stored manifest is invalid", exception)
+        }
+        val keyBytes = try {
+            InstallSupport.validateKey(parsed.manifest.key, limits)
+        } catch (exception: InstallException) {
+            throw corruptState("stored manifest key is invalid", exception)
+        }
+        val keyFingerprint = InstallSupport.fingerprint(keyBytes)
+        if (keyFingerprint != state.keyFingerprint) {
+            throw corruptState("stored manifest key does not match state")
+        }
+        if (keyBytes != null &&
+            InstallSupport.deriveExtensionId(keyBytes) != extensionId
+        ) {
+            throw corruptState("stored manifest key does not derive the extension id")
+        }
+        val granted = try {
+            InstallSupport.validatePermissions(
+                parsed.manifest.permissions,
+                state.grantedPermissions,
+            )
+        } catch (exception: InstallException) {
+            throw corruptState("stored permissions are invalid", exception)
+        }
+        val identity = try {
+            ExtensionInstallation(extensionId, state.installationId)
+        } catch (exception: IllegalArgumentException) {
+            throw corruptState("stored installation identity is invalid", exception)
+        }
+
+        cleanupOrphans(directory, state.snapshot)
+        return InstalledExtension(
+            identity = identity,
+            manifest = parsed.manifest,
+            manifestJson = parsed.manifestJson,
+            enabled = state.enabled,
+            grantedPermissions = granted,
+            generation = state.generation,
+            snapshotName = state.snapshot,
+            keyFingerprint = state.keyFingerprint,
+            files = files,
+            limits = limits,
+        )
+    }
+
+    private fun parseState(text: String, directoryName: String): StoredState {
+        val element = try {
+            STORE_JSON.parseToJsonElement(text)
+        } catch (exception: SerializationException) {
+            throw corruptState("state.json is not valid JSON", exception)
+        } catch (exception: IllegalArgumentException) {
+            throw corruptState("state.json is not valid JSON", exception)
+        }
+        val obj = element as? JsonObject
+            ?: throw corruptState("state.json root must be an object")
+
+        val schema = obj.requiredLong("schema")
+        if (schema != STATE_SCHEMA) {
+            throw corruptState("unsupported state schema $schema")
+        }
+        val extensionId = obj.requiredString("extensionId")
+        if (!InstallPaths.isExtensionId(extensionId) || extensionId != directoryName) {
+            throw corruptState("state extension id is invalid")
+        }
+        val installationId = obj.requiredString("installationId")
+        if (!InstallPaths.isInstallationId(installationId)) {
+            throw corruptState("state installation id is invalid")
+        }
+        val generation = obj.requiredLong("generation")
+        if (generation < 1L) {
+            throw corruptState("state generation is invalid")
+        }
+        val snapshot = obj.requiredString("snapshot")
+        if (!InstallPaths.isSnapshotName(snapshot)) {
+            throw corruptState("state snapshot name is invalid")
+        }
+        val enabled = obj.requiredBoolean("enabled")
+        val grantedValues = obj.requiredStringArray("grantedPermissions")
+        if (grantedValues.size > 64 ||
+            grantedValues.distinct().size != grantedValues.size
+        ) {
+            throw corruptState("state permissions are invalid")
+        }
+        if (grantedValues.any { it !in InstallSupport.SUPPORTED_PERMISSIONS }) {
+            throw corruptState("state permissions are not supported")
+        }
+        val keyFingerprint = when (val fingerprint = obj["keyFingerprint"]) {
+            null, is JsonNull -> null
+            is JsonPrimitive -> {
+                if (!fingerprint.isString ||
+                    !InstallPaths.isKeyFingerprint(fingerprint.content)
+                ) {
+                    throw corruptState("state key fingerprint is invalid")
+                }
+                fingerprint.content
+            }
+            else -> throw corruptState("state key fingerprint has the wrong type")
+        }
+
+        return StoredState(
+            extensionId = extensionId,
+            installationId = installationId,
+            generation = generation,
+            enabled = enabled,
+            grantedPermissions = grantedValues.toSortedSet(),
+            snapshot = snapshot,
+            keyFingerprint = keyFingerprint,
+        )
+    }
+
+    private fun writeState(directory: Path, state: StoredState) {
+        val bytes = state.toJsonText().toByteArray(Charsets.UTF_8)
+        if (bytes.size > limits.maxStateBytes) {
+            throw InstallException(
+                InstallFailure.LIMIT_EXCEEDED,
+                "state.json exceeds the ${limits.maxStateBytes} byte limit",
+            )
+        }
+        val temp = try {
+            Files.createTempFile(directory, "state-", ".tmp")
+        } catch (exception: IOException) {
+            throw InstallException(
+                InstallFailure.IO,
+                "cannot allocate a state temporary file",
+                exception,
+            )
+        }
+        var moved = false
+        try {
+            FileChannel.open(
+                temp,
+                StandardOpenOption.WRITE,
+                StandardOpenOption.TRUNCATE_EXISTING,
+                LinkOption.NOFOLLOW_LINKS,
+            ).use { channel ->
+                val buffer = ByteBuffer.wrap(bytes)
+                while (buffer.hasRemaining()) {
+                    channel.write(buffer)
+                }
+                channel.force(true)
+            }
+            atomicMove(temp, directory.resolve(STATE_FILE), replace = true)
+            moved = true
+        } catch (exception: InstallException) {
+            throw exception
+        } catch (exception: IOException) {
+            throw InstallException(
+                InstallFailure.IO,
+                "cannot persist installation state",
+                exception,
+            )
+        } finally {
+            if (!moved) runCatching { Files.deleteIfExists(temp) }
+        }
+    }
+
+    private fun readBoundedFile(
+        path: Path,
+        maxBytes: Long,
+        failure: InstallFailure,
+    ): ByteArray {
+        if (Files.isSymbolicLink(path)) {
+            throw InstallException(failure, "file must not be a symbolic link")
+        }
+        val attributes = try {
+            Files.readAttributes(
+                path,
+                BasicFileAttributes::class.java,
+                LinkOption.NOFOLLOW_LINKS,
+            )
+        } catch (exception: IOException) {
+            throw InstallException(failure, "cannot read file attributes", exception)
+        }
+        if (!attributes.isRegularFile || attributes.size() > maxBytes) {
+            throw InstallException(failure, "file is not a regular file or is too large")
+        }
+        try {
+            Files.newInputStream(
+                path,
+                StandardOpenOption.READ,
+                LinkOption.NOFOLLOW_LINKS,
+            ).use { input ->
+                val output = ByteArrayOutputStream(minOf(maxBytes, 64L * 1024L).toInt())
+                val buffer = ByteArray(8 * 1024)
+                var total = 0L
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    if (total > maxBytes) {
+                        throw InstallException(failure, "file exceeds the $maxBytes byte limit")
+                    }
+                    output.write(buffer, 0, read)
+                }
+                return output.toByteArray()
+            }
+        } catch (exception: InstallException) {
+            throw exception
+        } catch (exception: IOException) {
+            throw InstallException(failure, "cannot read file", exception)
+        } catch (exception: UnsupportedOperationException) {
+            throw InstallException(
+                InstallFailure.UNSUPPORTED_SOURCE,
+                "filesystem does not support no-follow reads",
+                exception,
+            )
+        }
+    }
+
+    private fun cleanupOrphans(directory: Path, keepSnapshot: String) {
+        try {
+            Files.newDirectoryStream(directory, "snapshot-*.snap").use { entries ->
+                for (entry in entries) {
+                    val name = entry.fileName?.toString() ?: continue
+                    if (name != keepSnapshot && InstallPaths.isSnapshotName(name)) {
+                        runCatching { Files.deleteIfExists(entry) }
+                    }
+                }
+            }
+            Files.newDirectoryStream(directory, "state-*.tmp").use { entries ->
+                for (entry in entries) {
+                    runCatching { Files.deleteIfExists(entry) }
+                }
+            }
+        } catch (_: IOException) {
+            // Orphan cleanup is best effort and never affects the active revision.
+        } catch (_: UnsupportedOperationException) {
+            // Same as above.
+        }
+    }
+
+    private fun recover() {
+        cleanDirectory(tmpDir)
+        cleanDirectory(trashDir)
+        recoverIncompleteInstalls()
+    }
+
+    /**
+     * A crash between creating an extension directory and committing
+     * `state.json` leaves a directory that is not an installation. With the
+     * single-owner constraint, such a directory can be removed on startup.
+     * Directories with a state file are left for the normal validation path,
+     * even if the state is corrupt.
+     */
+    private fun recoverIncompleteInstalls() {
+        val stream = try {
+            Files.newDirectoryStream(extensionsDir)
+        } catch (exception: IOException) {
+            throw InstallException(
+                InstallFailure.IO,
+                "cannot recover installation store",
+                exception,
+            )
+        }
+        stream.use { entries ->
+            for (entry in entries) {
+                val name = entry.fileName?.toString() ?: continue
+                if (!InstallPaths.isExtensionId(name)) continue
+                if (!isExtensionDirectory(entry)) continue
+                if (!Files.exists(
+                        entry.resolve(STATE_FILE),
+                        LinkOption.NOFOLLOW_LINKS,
+                    )
+                ) {
+                    runCatching { deleteTree(entry) }
+                }
+            }
+        }
+    }
+
+    private fun cleanDirectory(directory: Path) {
+        val stream = try {
+            Files.newDirectoryStream(directory)
+        } catch (exception: IOException) {
+            throw InstallException(
+                InstallFailure.IO,
+                "cannot recover installation store",
+                exception,
+            )
+        }
+        stream.use { entries ->
+            for (entry in entries) {
+                runCatching { deleteTree(entry) }
+            }
+        }
+    }
+
+    private fun deleteTree(path: Path) {
+        if (Files.isSymbolicLink(path) ||
+            !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)
+        ) {
+            Files.deleteIfExists(path)
+            return
+        }
+        Files.walkFileTree(
+            path,
+            object : SimpleFileVisitor<Path>() {
+                override fun visitFile(
+                    file: Path,
+                    attributes: BasicFileAttributes,
+                ): FileVisitResult {
+                    Files.deleteIfExists(file)
+                    return FileVisitResult.CONTINUE
+                }
+
+                override fun postVisitDirectory(
+                    directory: Path,
+                    exception: IOException?,
+                ): FileVisitResult {
+                    Files.deleteIfExists(directory)
+                    return FileVisitResult.CONTINUE
+                }
+            },
+        )
+    }
+
+    private fun randomUnusedExtensionId(): String {
+        repeat(16) {
+            val candidate = InstallSupport.randomExtensionId()
+            if (!Files.exists(
+                    extensionDirectory(candidate),
+                    LinkOption.NOFOLLOW_LINKS,
+                )
+            ) {
+                return candidate
+            }
+        }
+        throw InstallException(
+            InstallFailure.IO,
+            "cannot allocate a unique extension id",
+        )
+    }
+
+    private fun incrementGeneration(generation: Long): Long {
+        if (generation >= Long.MAX_VALUE) {
+            throw InstallException(
+                InstallFailure.LIMIT_EXCEEDED,
+                "extension generation cannot be incremented",
+            )
+        }
+        return generation + 1L
+    }
+
+    /**
+     * Numeric component comparison for the validated 1-4 component Chrome
+     * version format. Missing trailing components are zero, so `2.0` and
+     * `2.0.0` are equal.
+     */
+    private fun compareVersions(left: String, right: String): Int {
+        val leftParts = left.split('.')
+        val rightParts = right.split('.')
+        for (index in 0 until 4) {
+            val leftValue = leftParts.getOrNull(index)?.toIntOrNull() ?: 0
+            val rightValue = rightParts.getOrNull(index)?.toIntOrNull() ?: 0
+            if (leftValue != rightValue) return leftValue.compareTo(rightValue)
+        }
+        return 0
+    }
+
+    private fun extensionDirectory(extensionId: String): Path =
+        extensionsDir.resolve(extensionId)
+
+    private fun isExtensionDirectory(path: Path): Boolean =
+        !Files.isSymbolicLink(path) &&
+            Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)
+
+    private fun ensureChildDirectory(base: Path, name: String): Path {
+        val directory = base.resolve(name)
+        if (Files.exists(directory, LinkOption.NOFOLLOW_LINKS)) {
+            if (!isExtensionDirectory(directory)) {
+                throw InstallException(
+                    InstallFailure.INVALID_ROOT,
+                    "store child path is not a directory",
+                )
+            }
+        } else {
+            try {
+                Files.createDirectory(directory)
+            } catch (_: FileAlreadyExistsException) {
+                if (!isExtensionDirectory(directory)) {
+                    throw InstallException(
+                        InstallFailure.INVALID_ROOT,
+                        "store child path is not a directory",
+                    )
+                }
+            } catch (exception: IOException) {
+                throw InstallException(
+                    InstallFailure.INVALID_ROOT,
+                    "cannot create store runtime directory",
+                    exception,
+                )
+            }
+        }
+        requirePrivateDirectory(directory)
+        return directory
+    }
+
+    private fun initializeMarker() {
+        val marker = root.resolve(MARKER_FILE)
+        if (Files.exists(marker, LinkOption.NOFOLLOW_LINKS)) {
+            validateMarker(marker)
+            return
+        }
+        try {
+            Files.write(
+                marker,
+                MARKER_CONTENT.toByteArray(Charsets.UTF_8),
+                StandardOpenOption.CREATE_NEW,
+                StandardOpenOption.WRITE,
+            )
+        } catch (_: FileAlreadyExistsException) {
+            validateMarker(marker)
+        } catch (exception: IOException) {
+            throw InstallException(
+                InstallFailure.INVALID_ROOT,
+                "cannot create store marker",
+                exception,
+            )
+        }
+    }
+
+    private fun validateMarker(marker: Path) {
+        val expected = MARKER_CONTENT.toByteArray(Charsets.UTF_8)
+        if (Files.isSymbolicLink(marker)) {
+            throw InstallException(
+                InstallFailure.INVALID_ROOT,
+                "store marker must not be a symbolic link",
+            )
+        }
+        val attributes = try {
+            Files.readAttributes(
+                marker,
+                BasicFileAttributes::class.java,
+                LinkOption.NOFOLLOW_LINKS,
+            )
+        } catch (exception: IOException) {
+            throw InstallException(
+                InstallFailure.INVALID_ROOT,
+                "cannot read store marker",
+                exception,
+            )
+        }
+        if (!attributes.isRegularFile || attributes.size() != expected.size.toLong()) {
+            throw InstallException(
+                InstallFailure.INVALID_ROOT,
+                "store marker is invalid",
+            )
+        }
+        val actual = readBoundedFile(
+            marker,
+            expected.size.toLong(),
+            InstallFailure.INVALID_ROOT,
+        )
+        if (!actual.contentEquals(expected)) {
+            throw InstallException(
+                InstallFailure.INVALID_ROOT,
+                "store root belongs to a different store format",
+            )
+        }
+    }
+
+    private fun requirePrivateDirectory(directory: Path) {
+        val view = try {
+            Files.getFileAttributeView(
+                directory,
+                PosixFileAttributeView::class.java,
+                LinkOption.NOFOLLOW_LINKS,
+            )
+        } catch (_: UnsupportedOperationException) {
+            return
+        }
+        val permissions = try {
+            view?.readAttributes()?.permissions() ?: return
+        } catch (_: UnsupportedOperationException) {
+            return
+        } catch (exception: IOException) {
+            throw InstallException(
+                InstallFailure.INVALID_ROOT,
+                "cannot read store permissions",
+                exception,
+            )
+        }
+        if (PosixFilePermission.GROUP_WRITE in permissions ||
+            PosixFilePermission.OTHERS_WRITE in permissions
+        ) {
+            throw InstallException(
+                InstallFailure.INVALID_ROOT,
+                "store root must not be writable by group or others",
+            )
+        }
+    }
+
+    private fun atomicMove(source: Path, target: Path, replace: Boolean) {
+        val atomicOptions: Array<CopyOption> = if (replace) {
+            arrayOf(
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+        } else {
+            arrayOf(StandardCopyOption.ATOMIC_MOVE)
+        }
+        try {
+            Files.move(source, target, *atomicOptions)
+            return
+        } catch (_: AtomicMoveNotSupportedException) {
+            // Fall through to a non-atomic same-filesystem move.
+        } catch (_: UnsupportedOperationException) {
+            // Same as above.
+        }
+        if (replace) {
+            Files.move(source, target, StandardCopyOption.REPLACE_EXISTING)
+        } else {
+            Files.move(source, target)
+        }
+    }
+
+    private fun corruptState(message: String, cause: Throwable? = null): InstallException =
+        InstallException(InstallFailure.CORRUPT_STATE, message, cause)
+
+    private data class StoredState(
+        val extensionId: String,
+        val installationId: String,
+        val generation: Long,
+        val enabled: Boolean,
+        val grantedPermissions: Set<String>,
+        val snapshot: String,
+        val keyFingerprint: String?,
+    ) {
+        fun toJsonText(): String = buildJsonObject {
+            put("schema", STATE_SCHEMA)
+            put("extensionId", extensionId)
+            put("installationId", installationId)
+            put("generation", generation)
+            put("enabled", enabled)
+            put(
+                "grantedPermissions",
+                buildJsonArray {
+                    for (permission in grantedPermissions.sorted()) {
+                        add(permission)
+                    }
+                },
+            )
+            put("snapshot", snapshot)
+            if (keyFingerprint == null) {
+                put("keyFingerprint", JsonNull)
+            } else {
+                put("keyFingerprint", keyFingerprint)
+            }
+        }.toString()
+    }
+
+    private companion object {
+        const val STATE_SCHEMA = 1L
+        const val MARKER_FILE = ".cem-install-store"
+        const val MARKER_CONTENT = "CEM-INSTALL-STORE 1\n"
+        const val STATE_FILE = "state.json"
+        const val MANIFEST_FILE = "manifest.json"
+
+        val STORE_JSON = Json {
+            isLenient = false
+            allowComments = false
+            allowTrailingComma = false
+            allowSpecialFloatingPointValues = false
+        }
+    }
+}
+
+private fun JsonObject.requiredString(name: String): String {
+    val element = this[name] ?: throw corruptField(name, "is missing")
+    val primitive = element as? JsonPrimitive ?: throw corruptField(name, "has the wrong type")
+    if (!primitive.isString) throw corruptField(name, "has the wrong type")
+    return primitive.content
+}
+
+private fun JsonObject.requiredLong(name: String): Long {
+    val element = this[name] ?: throw corruptField(name, "is missing")
+    val primitive = element as? JsonPrimitive ?: throw corruptField(name, "has the wrong type")
+    if (primitive.isString) throw corruptField(name, "has the wrong type")
+    return primitive.longOrNull ?: throw corruptField(name, "has the wrong type")
+}
+
+private fun JsonObject.requiredBoolean(name: String): Boolean {
+    val element = this[name] ?: throw corruptField(name, "is missing")
+    val primitive = element as? JsonPrimitive ?: throw corruptField(name, "has the wrong type")
+    if (primitive.isString) throw corruptField(name, "has the wrong type")
+    return primitive.booleanOrNull ?: throw corruptField(name, "has the wrong type")
+}
+
+private fun JsonObject.requiredStringArray(name: String): List<String> {
+    val element: JsonElement = this[name] ?: throw corruptField(name, "is missing")
+    val array = element as? JsonArray ?: throw corruptField(name, "has the wrong type")
+    val values = ArrayList<String>(array.size)
+    for (item in array) {
+        val primitive = item as? JsonPrimitive
+        if (primitive == null || !primitive.isString) {
+            throw corruptField(name, "contains a non-string value")
+        }
+        values += primitive.content
+    }
+    return values
+}
+
+private fun corruptField(name: String, detail: String): InstallException =
+    InstallException(
+        InstallFailure.CORRUPT_STATE,
+        "state field '$name' $detail",
+    )

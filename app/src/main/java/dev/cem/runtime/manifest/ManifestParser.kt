@@ -1,5 +1,12 @@
 package dev.cem.runtime.manifest
 
+import dev.cem.bridge.rpc.RpcJsonPreScan
+import dev.cem.bridge.rpc.RpcJsonPreScanResult
+import dev.cem.bridge.rpc.RpcRejectReason
+import java.security.GeneralSecurityException
+import java.security.KeyFactory
+import java.security.spec.X509EncodedKeySpec
+import java.util.Base64
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -30,6 +37,8 @@ object ManifestParser {
         "name",
         "version",
         "content_scripts",
+        "permissions",
+        "key",
     )
 
     private val KNOWN_UNSUPPORTED_TOP_LEVEL = setOf(
@@ -52,7 +61,6 @@ object ManifestParser {
         "host_permissions",
         "icons",
         "incognito",
-        "key",
         "minimum_chrome_version",
         "oauth2",
         "offline_enabled",
@@ -62,7 +70,6 @@ object ManifestParser {
         "options_page",
         "options_ui",
         "page_action",
-        "permissions",
         "requirements",
         "sandbox",
         "short_name",
@@ -104,6 +111,17 @@ object ManifestParser {
             )
         }
 
+        when (val scan = RpcJsonPreScan.scan(text, limits.maxJsonDepth)) {
+            RpcJsonPreScanResult.Ok -> Unit
+            is RpcJsonPreScanResult.Failed -> {
+                val code = when (scan.reason) {
+                    RpcRejectReason.DUPLICATE_FIELD -> ManifestIssueCode.DUPLICATE_KEY
+                    RpcRejectReason.NESTING_TOO_DEEP -> ManifestIssueCode.LIMIT_EXCEEDED
+                    else -> ManifestIssueCode.INVALID_JSON
+                }
+                return rejected("$", code, "manifest JSON rejected: ${scan.reason}")
+            }
+        }
         val root = try {
             json.parseToJsonElement(text)
         } catch (exception: SerializationException) {
@@ -156,6 +174,8 @@ object ManifestParser {
             val name = readName(root)
             val version = readVersion(root)
             val contentScripts = readContentScripts(root)
+            val permissions = readPermissions(root)
+            val key = readKey(root)
 
             if (issues.isNotEmpty()) {
                 return ManifestParseResult.Rejected(issues.toList())
@@ -167,8 +187,59 @@ object ManifestParser {
                     name = name!!,
                     version = version!!,
                     contentScripts = contentScripts,
+                    permissions = permissions,
+                    key = key,
                 ),
             )
+        }
+
+        private fun readPermissions(root: JsonObject): Set<String> {
+            val element = root["permissions"] ?: return emptySet()
+            if (element !is JsonArray) {
+                report("$.permissions", ManifestIssueCode.WRONG_TYPE, "permissions must be an array")
+                return emptySet()
+            }
+            if (element.size > limits.maxPatternsPerList) {
+                report("$.permissions", ManifestIssueCode.LIMIT_EXCEEDED, "too many permissions")
+                return emptySet()
+            }
+            val permissions = mutableSetOf<String>()
+            element.forEachIndexed { index, permission ->
+                val path = "$.permissions[$index]"
+                when {
+                    permission !is JsonPrimitive || !permission.isString ->
+                        report(path, ManifestIssueCode.WRONG_TYPE, "permission must be a string")
+                    permission.content != "storage" ->
+                        report(path, ManifestIssueCode.UNSUPPORTED_VALUE, "only the storage permission is supported")
+                    !permissions.add(permission.content) ->
+                        report(path, ManifestIssueCode.INVALID_VALUE, "duplicate permission")
+                }
+            }
+            return permissions
+        }
+
+        private fun readKey(root: JsonObject): String? {
+            if ("key" !in root) return null
+            val path = "$.key"
+            val key = readRequiredString(root, "key", path) ?: return null
+            val valid = key.length in 1..4096 && try {
+                val bytes = Base64.getDecoder().decode(key)
+                val spec = X509EncodedKeySpec(bytes)
+                listOf("RSA", "EC").any { algorithm ->
+                    try {
+                        KeyFactory.getInstance(algorithm).generatePublic(spec).encoded.contentEquals(bytes)
+                    } catch (_: GeneralSecurityException) {
+                        false
+                    }
+                }
+            } catch (_: IllegalArgumentException) {
+                false
+            }
+            if (!valid) {
+                report(path, ManifestIssueCode.INVALID_VALUE, "key must encode a supported DER public key")
+                return null
+            }
+            return key
         }
 
         private fun checkFields(

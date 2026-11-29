@@ -1,5 +1,9 @@
 # 可行性与实测
 
+## Phase 1：Runtime 与 Android 分开验收
+
+本地 Runtime 可在独立测试 Host 验证安装、调度、权限及存储，不等待 Android Transport。当前没有 APK 内授权 Transport、可信 Android 文档身份、真实 JS↔Kotlin 权限通道或生产注入时机；生产 `HostCapabilities` 仍为空。本轮 `adb devices` 无设备，未复跑多 World 或清理旧设备端转发，也未采集性能数据。[本轮证据](evidence/phase1-runtime.md)不替代以下实验记录。
+
 ## Phase 0.5 决策：保留两条实验路线，均不进入生产运行时
 
 | 路线 | 本轮结果 | 结论 |

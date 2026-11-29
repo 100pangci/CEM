@@ -313,7 +313,8 @@ internal sealed interface RpcJsonPreScanResult {
  * A shallow, duplicate-aware pre-scan. It is not a replacement for the JSON parser; it only
  * enforces the two properties the tree parser cannot enforce safely:
  * - every object has unique keys, after decoding `\uXXXX` escapes, and
- * - nesting depth stays below the configured limit before recursive parsing starts.
+ * - nesting depth stays below the configured limit before recursive parsing starts,
+ * - unquoted literals have JSON grammar, including when targeting a JsonElement rather than a type.
  *
  * Strings are skipped as units so braces and commas inside them do not affect either check.
  */
@@ -379,13 +380,23 @@ internal object RpcJsonPreScan {
                 }
                 ':', ' ', '\t', '\n', '\r' -> index += 1
                 else -> {
+                    val start = index
+                    while (index < text.length && text[index] !in LITERAL_DELIMITERS) index++
+                    if (index == start) return RpcJsonPreScanResult.Failed(RpcRejectReason.MALFORMED_PAYLOAD)
+                    val literal = text.substring(start, index)
+                    if (literal !in LITERALS && !NUMBER.matches(literal)) {
+                        return RpcJsonPreScanResult.Failed(RpcRejectReason.MALFORMED_PAYLOAD)
+                    }
                     markValueConsumed(stack)
-                    index += 1
                 }
             }
         }
         return RpcJsonPreScanResult.Ok
     }
+
+    private const val LITERAL_DELIMITERS = "[]{}:,\" \t\n\r"
+    private val LITERALS = setOf("null", "true", "false")
+    private val NUMBER = Regex("""-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?""")
 
     private fun markValueConsumed(stack: List<Container>) {
         val top = stack.lastOrNull()

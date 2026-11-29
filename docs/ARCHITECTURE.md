@@ -15,9 +15,13 @@
 - `tests/desktop-cdp.mjs`：启动临时桌面 Chrome；用独立的测试 HTML 实际观测首个页面脚本的执行结果。脚本直接读取两个 MV3 fixture 的 JS，不读取 Manifest 来驱动调度，不调用 Android 模块。桌面 CDP 不进入 APK。
 - `tools/`：离线证据采集，不参与模块运行。
 
-## Phase 1 的模块边界（仅离线 Manifest 基础）
+## Phase 1：与 Android 宿主分离的 Runtime
 
-`runtime/manifest` 可从显式授权的受控目录读取 `manifest.json`，限长、拒绝符号链接并严格校验一个 MV3 子集。匹配器分别处理 `matches` / `exclude_matches`、`all_frames`、`run_at` 与 ISOLATED；不加载或执行脚本。目录必须由调用方控制；该读取器不是针对可并发置换目录树的生产隔离边界。Manifest JSON 目前采用库的重复键后值覆盖语义，发布前应确定与目标规范一致或显式拒绝重复键。没有运行时 API、存储、安装调度或生成成功占位。
+- `runtime/manifest` 在构建 JSON 树前拒绝重复（含转义等价）键和过深嵌套。原 `UnpackedManifestReader` 仍只用于受控目录中的 Manifest 读取，不能独立作为目录并发置换的安全边界。
+- `runtime/install` 的本地安装是模块私有快照，不保留外部目录或 ZIP 文件的活引用。更新按安装 ID 显式指定并轮换 revision；声明权限与授权分开。本地 `key` 可用于 ID 派生，不是签名验证。
+- `ExtensionRuntime` 只接受可信 Host 的文档观察和准确阶段。基于 Manifest 的 `matches` / `exclude_matches`、`all_frames`、`run_at` 选择脚本，按清单顺序提供至每扩展每文档的独立端点。不调度未知文档、不补过期阶段；导航、禁用、更新、卸载和 session 关闭使旧端点失效。
+- RPC 请求只包含有限方法和参数。调度计划自身不授予权限；可信 Host 绑定匹配 session、frame、document 的独立执行上下文后才签发租约，每次请求仍验证来源与安装授权。永久存储使用独立的稳定 Profile UUID，不是进程启动时生成的 ID。当前 Android 观察器与权限端点未接线。无痕文档默认拒绝。
+- `content-api.js` 与 Host 的消息函数通过闭包绑定；测试 Host 在不同 JS 全局中执行已安装仓库夹具，验证真实 JS/Kotlin 来回，但 `node:vm` 不构成生产隔离边界。无可用后台接收方时 `runtime.sendMessage` 明确失败。
 
 | 层 | 负责 | 不负责 |
 |---|---|---|

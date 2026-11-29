@@ -26,6 +26,8 @@ android {
         versionName = "0.5.0"
     }
 
+    testOptions.unitTests.all { it.systemProperty("cem.repoRoot", rootProject.projectDir.absolutePath) }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

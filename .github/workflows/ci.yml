@@ -1,4 +1,4 @@
-name: Phase 0 checks
+name: CEM checks
 
 on: [push, pull_request]
 
@@ -45,7 +45,10 @@ jobs:
           else
             "$sdkmanager" --sdk_root="$sdk_root" --install 'platforms;android-36' 'build-tools;36.0.0'
           fi
-      - name: Build, unit test and lint probe
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Build, test Runtime with the local fixture Host, and lint
         run: ./gradlew --no-daemon --console=plain assembleDebug testDebugUnitTest lintDebug
       - name: Test offline APK audit
         run: python3 -I tools/test_apk_audit.py -v

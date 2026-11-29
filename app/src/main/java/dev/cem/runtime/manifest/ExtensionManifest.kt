@@ -47,4 +47,7 @@ data class ExtensionManifest(
     val name: String,
     val version: ExtensionVersion,
     val contentScripts: List<ContentScript>,
+    val permissions: Set<String> = emptySet(),
+    /** Optional public key for local ID derivation; never proof of a signed package. */
+    val key: String? = null,
 )
