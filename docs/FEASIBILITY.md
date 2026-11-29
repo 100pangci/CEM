@@ -1,4 +1,21 @@
-# Phase 0：四条路线的可行性与实测
+# 可行性与实测
+
+## Phase 0.5 决策：保留两条实验路线，均不进入生产运行时
+
+| 路线 | 本轮结果 | 结论 |
+|---|---|---|
+| Java RFH | Android 17 ARM64、Play Stable `158.0.8127.42` 上取到普通 Profile、Tab、WebContents、主 RFH 和两个子 RFH。顶层、同源 iframe、跨站同 renderer iframe 经首次与刷新测试；同标签跨站顶层导航另测。7 个文档实例各完成两次回调，页侧主世界均看不到隔离全局。 | Java 调用共享**该 frame 当前文档**的固定 World；不同 fixture frame 首次调用均无旧状态，刷新与跨站顶层重建了执行环境。此为加载后执行，不是 `document_start`；不能按扩展选择 World。见 [Android Java 证据](evidence/phase05-android-java-arm64.json)。 |
+| ADB CDP | 官方 USB ADB forward 已连接浏览器级端点。在一次性 OTR 中主动创建、Attach 后再导航，顶层首脚本和刷新通过。 | 只接受测试设备使用；`/devtools/browser` 端点并非隔离应用的凭据，APK 未启动或连接此服务。见 [Android CDP 证据](evidence/phase05-android-cdp.md)。 |
+| 宿主生命周期 | 真机观察到导航开始、结束、PrimaryPageChanged、主文档 DOM 加载及 RFH 创建/删除。 | 只覆盖已观测代理；第一次见 Tab 不等于创建，未证实提交、文档销毁、Tab/WebContents 销毁覆盖或 BFCache/prerender 身份。 |
+| Native / 进程内 CDP | 未找到满足归属、调用与授权要求的可调用入口。 | 暂不增加 JNI 或自建服务，不移植 ChromeXt 的调试连接或消息认证方式。 |
+
+### 首脚本竞态
+
+桌面 Chrome `158.0.8127.37` 的已接管顶层、同源 iframe、跨站 OOPIF 和刷新通过。**同源直开弹窗仍失败**；跨源直开对照通过。两者均 `waitingForDebugger=true`，但同源首次导航复用初始空文档的 `LocalDOMWindow`，保留原 execution contexts，注册脚本在暂停的新窗口先作用于旧 Document；新 Document 首脚本读到 A/B `null`。跨源对照重建上下文，首脚本 A/B 均为 `ready`。固定 Chromium 实现与对照时序见 [弹窗首导航证据](evidence/phase05-desktop-popup-first-navigation-win32.json)。暂停并不承诺每个新 Document 获得脚本；重载是独立场景，不抵消失败。生产下一步是验证真正的提交后、首脚本前文档接入点；Android 直开、重定向与 renderer 恢复未测。
+
+[本地构建、单测及真机产物记录](evidence/phase05-validation.md)。远端 CI 最近一次已知运行 `46230287784` 因找不到 `sdkmanager` 失败。工作区已修复 SDK 定位并保持构建、单测、Lint、APK 审计及语法检查；未推送，修复后的托管运行尚无结果。桌面行为测试适合拆为单独任务，要求默认 Chrome 沙箱可用；不为 CI 关闭沙箱，也不把已知直开失败改报成功。
+
+## Phase 0 历史基线
 
 **决策：先用 A 验证宿主可见性，用 B 作为独立行为基准；当前不选生产注入路线。** B 已有可复现的首脚本缺口；当前没有证据表明可在 Play Stable ARM64 上实现完整扩展兼容。C、D 不进入实现，除非后续取得明确的宿主接口证据。
 

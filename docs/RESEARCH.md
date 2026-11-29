@@ -1,4 +1,16 @@
-# Phase 0：源码与官方安装包证据
+# 源码与官方安装包证据
+
+## Phase 0.5：目标 APK 和固定版本的差异
+
+- 固定 [`158.0.8127.42`](https://chromium.googlesource.com/chromium/src/+/refs/tags/158.0.8127.42/)：[Java 接口](https://chromium.googlesource.com/chromium/src/+/refs/tags/158.0.8127.42/content/public/android/java/src/org/chromium/content_public/browser/RenderFrameHost.java#267) 有 `int worldId`；[JNI 实现](https://chromium.googlesource.com/chromium/src/+/refs/tags/158.0.8127.42/content/browser/renderer_host/render_frame_host_android.cc#307) 把它交给 RFH，调用要求浏览器 UI 线程及已提交 frame。实际 `split_chrome.apk!classes.dex` 的双参方法实现则调用 `J.N.VIJOO`，参数含固定 World `4`。模块只走已验证的 Java 方法，不直接调用 `J.N` 或 native 指针。`split_on_demand.apk` 有三个直接调用该方法的 Chrome 代码位置（`gge`、`oz9`、`sfc`）；不能把这个 World 当作 CEM 独占，也不能据此确认这些功能在夹具中被调用。
+- 实际 DEX：`TabImpl.getId/getProfile/getWebContents/isIncognito`、`Profile.isOffTheRecord`、`WebContents.getMainFrame/isDestroyed/isIncognito` 保留。`RenderFrameHostImpl.e()` 形状为检查 native 引用后取提交 GURL；`RenderFrameHost.c()` 与固定版本的 frame 枚举对应。二者只在经版本、签名、ABI、SDK 判定的夹具适配器使用；实际运行再次确认它们返回符合预期的夹具 URL 和两个子 RFH。`getGlobalRenderFrameHostId()` 返回 `tsb(a,b)`，构造函数依次写入 child ID 和 routing ID；这个 pair 不是 OS PID，不是文档 token。
+- [固定观察器源](https://chromium.googlesource.com/chromium/src/+/refs/tags/158.0.8127.42/content/public/android/java/src/org/chromium/content/browser/webcontents/WebContentsObserverProxy.java) 支持派发对象观察器。目标 DEX 中观察器基类归并/混淆成抽象类 `w8v`，不是可用标准 Java Proxy 实现的接口；现有 `getFromWebContents` 仅读字段，不新建代理。当前复用其现有回调，未在目标 ClassLoader 中生成子类，未依赖混淆的观察器注册 ABI。`TabModel.getProfile` 存在；未确认 selector 的稳定入口或 `WindowAndroid` 一对多映射。`NavigationHandle` 提交/同文档标志在目标 APK 无相应稳定 getter；未据布尔字段布局假定语义。
+- [Android DevTools 传输取证](evidence/phase05-android-cdp.md) 区分了 ADB Unix socket、浏览器级 CDP 以及 Chrome 进程内缺失的隔离 Transport；不是 ChromeXt 代码移植。历史 Phase 0 证据保留如下。
+
+- 桌面 Chrome 精确标签 `158.0.8127.37` 同样包含 [弹窗时强制在现有上下文执行](https://chromium.googlesource.com/chromium/src/+/refs/tags/158.0.8127.37/third_party/blink/renderer/core/inspector/inspector_page_agent.cc#703)，以及 [初始 Window 复用判定](https://chromium.googlesource.com/chromium/src/+/refs/tags/158.0.8127.37/third_party/blink/renderer/core/loader/document_loader.cc#2687)与[实际 `ClearForReuse()` 分支](https://chromium.googlesource.com/chromium/src/+/refs/tags/158.0.8127.37/third_party/blink/renderer/core/loader/document_loader.cc#2884)。证据文件同时保留此前固定 main 提交的行号，以便对照。
+- CDP 的事件/命令类型优先从固定的公开协议 JSON 生成；当前 Kotlin 客户端只手写信封和会话路由，命令参数/结果仍为 JSON 对象。应先为实际可用的 `Target` / `Page` / `Runtime` 子集生成类型，再逐项验证 Android APK 所支持的版本和行为，避免把 schema 存在性当成能力。
+
+## Phase 0 历史依据
 
 取证日期：2026-11-29。证据分四层：**源码/构建定义**、**实际 APK 静态证据**、**临时桌面实测**、**Play Stable ARM64 真机**。它们不能互相代替。构建默认值也不是 Google 私有发布构建参数的证明。
 

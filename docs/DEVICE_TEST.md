@@ -1,6 +1,31 @@
 # Play Stable ARM64 取证与真机验收
 
-## 前置条件
+## Phase 0.5：Java RFH 和官方 ADB CDP 分开验收
+
+以下仅适用于独占、解锁且亮屏的 Android 17 ARM64 测试机和 `158.0.8127.42`。Java 夹具会冷启动 Chrome，先保存尚未提交的页面输入；不清除浏览数据。Debug 模块仍用 `dev.cem.probe`，需先启用 LSPosed 对 Chrome Stable 主进程的作用域。
+
+```sh
+SERIAL='<SERIAL>'
+mkdir -p artifacts
+token=$(python -I -c 'import secrets; print(secrets.token_hex(16))' | tr -d '\r')
+printf '%s' "$token" > artifacts/phase05-local-token
+./gradlew assembleDebug -PcemHostLabToken="$token"
+adb -s "$SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
+python -I tests/android-host-lab.py "$SERIAL" --token-file artifacts/phase05-local-token
+```
+
+夹具用单个 `adb reverse`，结束时撤销，可手动关闭夹具标签。检查 JSON 的 7 个页侧检查和 14 项回调结果；`different_renderer=false` 是跨站 frame 同进程，不算 OOPIF。不要分享 token、opt-in APK、设备序号或原始日志。结束后不带 token 重建、安装常规模块并冷启动，或在管理器停用模块。
+
+独立的官方 CDP 测试要求 Chrome 已启动、Node.js 24+，不使用上述 APK 的执行开关：
+
+```sh
+node tests/android-cdp-lab.mjs "$SERIAL"
+node tests/android-cdp-lab.mjs "$SERIAL" --multi-world
+```
+
+仅在可信独占开发机运行；即使绑定 loopback，临时浏览器级端点在转发期间也不是按应用授权。测试必须创建一次性 OTR context，结束后核查 `adb forward --list` 与 `adb reverse --list`。不要把创建后接管再导航，等同于网页直接打开的第一次导航。证据见 [Java](evidence/phase05-android-java-arm64.json) 与 [Android CDP](evidence/phase05-android-cdp.md)。
+
+## Phase 0：原始前置条件
 
 - 独立 ARM64 Android 测试机，USB ADB 已获授权；Google Play 安装或更新正式 `com.android.chrome`。不修改、不重签、不清除 Chrome 数据。测试不需要主账号。
 - 模块需要提供 **现代 Xposed API ≥102** 的已安装框架；仅能使用传统接口或早期 API 的 LSPosed 不兼容。先在管理器确认框架及模块支持的实际 API，不按项目名称、Magisk 版本或 APK 能安装推断。

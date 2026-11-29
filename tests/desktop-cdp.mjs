@@ -23,7 +23,7 @@ const setupFailures = [];
 const accepted = [];
 const rejected = [];
 const network = { requests: new Set(), responses: new Set(), paused: new Set() };
-let browser, browserExited, ws, sequence = 0, root;
+let browser, browserExited, ws, sequence = 0, root, crossOriginRoot;
 
 const server = createServer((req, res) => {
   if (req.url === '/fetch-fixture') {
@@ -158,6 +158,12 @@ async function assertCurrentBindings(label, sessionId) {
   });
 }
 
+function contextSnapshot(state) {
+  return [...state.contexts.values()].map(({ id, name, uniqueId, origin, auxData }) => ({
+    id, name, uniqueId, origin, type: auxData?.type, frameId: auxData?.frameId,
+  }));
+}
+
 function assertFirst(label, state) {
   const { documentId, ...observed } = state;
   assert.ok(documentId, `${label}: no document ID`);
@@ -169,6 +175,7 @@ try {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   root = `http://127.0.0.1:${server.address().port}`;
+  crossOriginRoot = root.replace('127.0.0.1', 'localhost');
   browser = spawn(process.argv[2], [
     '--headless=new', `--user-data-dir=${profile}`, '--remote-debugging-port=0',
     '--remote-debugging-address=127.0.0.1', '--no-first-run', '--no-default-browser-check',
@@ -221,9 +228,14 @@ try {
   await evaluation(main, `void window.open(${JSON.stringify(`${root}/popup`)})`, true);
   const [popup, popupState] = await readySession('popup target', info => info.openerId === targetId);
   assert.ok(popupState.waitingForDebugger, 'Expected popup attached before resume');
+  const popupInitialContexts = contextSnapshot(popupState);
+  const popupInitialDefaultOrigin = popupInitialContexts.find(context => context.type === 'default')?.origin;
   const directPopup = await waitFor('popup document', () => evaluation(popup, 'window.__cemFirst'));
   assert.ok(!directPopup.aVisible && !directPopup.bVisible && !directPopup.bindingVisible);
   const popupDirectFirstScriptPassed = directPopup.a === 'ready' && directPopup.b === 'ready';
+  const popupAfterFirstContexts = contextSnapshot(popupState);
+  const popupContextsRecreated = popupAfterFirstContexts.some(context =>
+    !popupInitialContexts.some(initial => initial.uniqueId === context.uniqueId));
   // Observe the direct popup separately: waitingForDebugger does not prove its first script was covered.
   await send('Page.reload', {}, popup);
   assertFirst('popup reload', await waitFor('reloaded popup', async () => {
@@ -232,6 +244,21 @@ try {
   }));
   await assertCurrentBindings('main reloaded', main);
   await assertCurrentBindings('popup reloaded', popup);
+
+  // Control: the same direct window.open path with an origin the initial empty
+  // document cannot access. Blink should not reuse the initial window here.
+  await evaluation(main, `void window.open(${JSON.stringify(`${crossOriginRoot}/cross`)})`, true);
+  const [crossPopup, crossPopupState] = await readySession('cross-origin popup target', info =>
+    info.openerId === targetId && info.targetId !== popupState.targetInfo.targetId);
+  assert.ok(crossPopupState.waitingForDebugger, 'Expected cross-origin popup attached before resume');
+  const crossPopupInitialContexts = contextSnapshot(crossPopupState);
+  const crossPopupInitialDefaultOrigin = crossPopupInitialContexts.find(context => context.type === 'default')?.origin;
+  const crossDirectPopup = await waitFor('cross-origin popup document', () => evaluation(crossPopup, 'window.__cemFirst'));
+  const crossPopupDirectFirstScriptPassed = crossDirectPopup.a === 'ready' && crossDirectPopup.b === 'ready';
+  assertFirst('cross-origin direct popup', crossDirectPopup);
+  const crossPopupAfterFirstContexts = contextSnapshot(crossPopupState);
+  const crossPopupContextsRecreated = crossPopupAfterFirstContexts.some(context =>
+    !crossPopupInitialContexts.some(initial => initial.uniqueId === context.uniqueId));
 
   const { frameTree } = await send('Page.getFrameTree', {}, main);
   const frameId = frameTree.frame.id;
@@ -272,8 +299,32 @@ try {
   }
   console.log(JSON.stringify({
     browser: version.product, protocol: version.protocolVersion, platform: process.platform,
-    passed: ['first script: top, same-site frame, OOPIF, reload, popup reload', 'two isolated globals', 'explicit late world creation', 'scoped bindings hidden from page and untrusted event rejected', 'loopback Fetch pause/continue correlated with Network request and response'],
-    directPopup: { passed: popupDirectFirstScriptPassed, waitingForDebugger: popupState.waitingForDebugger, a: directPopup.a, b: directPopup.b },
+    passed: [
+      'first script: top, same-site frame, OOPIF, reload, popup reload',
+      'two isolated globals',
+      'explicit late world creation',
+      'scoped bindings hidden from page and untrusted event rejected',
+      'loopback Fetch pause/continue correlated with Network request and response',
+      'cross-origin direct popup first script (control)',
+    ],
+    directPopup: {
+      passed: popupDirectFirstScriptPassed,
+      waitingForDebugger: popupState.waitingForDebugger,
+      targetUrlAtAttach: popupState.targetInfo.url,
+      initialDefaultContextOrigin: popupInitialDefaultOrigin,
+      initialContexts: popupInitialContexts,
+      afterFirstScriptContexts: popupAfterFirstContexts,
+      contextsRecreated: popupContextsRecreated,
+      a: directPopup.a, b: directPopup.b,
+    },
+    crossOriginPopup: {
+      passed: crossPopupDirectFirstScriptPassed,
+      waitingForDebugger: crossPopupState.waitingForDebugger,
+      targetUrlAtAttach: crossPopupState.targetInfo.url,
+      initialDefaultContextOrigin: crossPopupInitialDefaultOrigin,
+      contextsRecreated: crossPopupContextsRecreated,
+      a: crossDirectPopup.a, b: crossDirectPopup.b,
+    },
     acceptedBindingEvents: accepted.length, rejectedBindingEvents: rejected.length,
   }, null, 2));
 } finally {

@@ -1,0 +1,85 @@
+{
+  "browser": "Chrome/158.0.8127.37",
+  "protocol": "1.3",
+  "platform": "win32",
+  "passed": [
+    "first script: top, same-site frame, OOPIF, reload, popup reload",
+    "two isolated globals",
+    "explicit late world creation",
+    "scoped bindings hidden from page and untrusted event rejected",
+    "loopback Fetch pause/continue correlated with Network request and response",
+    "cross-origin direct popup first script (control)"
+  ],
+  "directPopup": {
+    "passed": false,
+    "waitingForDebugger": true,
+    "targetUrlAtAttach": "",
+    "initialDefaultContextOrigin": "http://127.0.0.1:52157",
+    "initialContexts": [
+      {
+        "id": 14,
+        "name": "",
+        "uniqueId": "-6174458986654638914.-2663571640953070916",
+        "origin": "http://127.0.0.1:52157",
+        "type": "default",
+        "frameId": "7843DE5B91C90C6F27FA8AAF943F8B7C"
+      },
+      {
+        "id": 15,
+        "name": "cem-fixture-a",
+        "uniqueId": "3938847538796186624.8846441559114346294",
+        "origin": "http://127.0.0.1:52157",
+        "type": "isolated",
+        "frameId": "7843DE5B91C90C6F27FA8AAF943F8B7C"
+      },
+      {
+        "id": 16,
+        "name": "cem-fixture-b",
+        "uniqueId": "-8600483310607895832.-4540497413078606474",
+        "origin": "http://127.0.0.1:52157",
+        "type": "isolated",
+        "frameId": "7843DE5B91C90C6F27FA8AAF943F8B7C"
+      }
+    ],
+    "afterFirstScriptContexts": [
+      {
+        "id": 14,
+        "name": "",
+        "uniqueId": "-6174458986654638914.-2663571640953070916",
+        "origin": "http://127.0.0.1:52157",
+        "type": "default",
+        "frameId": "7843DE5B91C90C6F27FA8AAF943F8B7C"
+      },
+      {
+        "id": 15,
+        "name": "cem-fixture-a",
+        "uniqueId": "3938847538796186624.8846441559114346294",
+        "origin": "http://127.0.0.1:52157",
+        "type": "isolated",
+        "frameId": "7843DE5B91C90C6F27FA8AAF943F8B7C"
+      },
+      {
+        "id": 16,
+        "name": "cem-fixture-b",
+        "uniqueId": "-8600483310607895832.-4540497413078606474",
+        "origin": "http://127.0.0.1:52157",
+        "type": "isolated",
+        "frameId": "7843DE5B91C90C6F27FA8AAF943F8B7C"
+      }
+    ],
+    "contextsRecreated": false,
+    "a": null,
+    "b": null
+  },
+  "crossOriginPopup": {
+    "passed": true,
+    "waitingForDebugger": true,
+    "targetUrlAtAttach": "",
+    "initialDefaultContextOrigin": "http://127.0.0.1:52157",
+    "contextsRecreated": true,
+    "a": "ready",
+    "b": "ready"
+  },
+  "acceptedBindingEvents": 20,
+  "rejectedBindingEvents": 1
+}

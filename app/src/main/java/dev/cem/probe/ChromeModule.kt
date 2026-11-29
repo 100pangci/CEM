@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Process
 import android.util.Log
+import dev.cem.host.Chrome158Host
 import io.github.libxposed.api.XposedInterface.ExceptionMode
 import io.github.libxposed.api.XposedInterface.HookHandle
 import io.github.libxposed.api.XposedModule
@@ -83,7 +84,16 @@ class ChromeModule : XposedModule() {
         }
         record("split_probe", "split=$splitName;result=available")
         observe("chrome_split", loader)
-        diagnostic("tab_lifecycle_setup") { TabLifecycleProbe.observe(app, this, loader, ::record) }
+        if (BuildConfig.HOST_LAB_TOKEN.isNotEmpty()) {
+            diagnostic("host_lab_setup") {
+                Chrome158Host.start(app, this, loader, BuildConfig.HOST_LAB_TOKEN, ::recordHostLab) { observation ->
+                    // Do not include identities or Chrome private values in logcat.
+                    recordHostLab("host_event", "kind=${observation.javaClass.simpleName}")
+                }
+            }
+        } else {
+            diagnostic("tab_lifecycle_setup") { TabLifecycleProbe.observe(app, this, loader, ::record) }
+        }
     }
 
     private fun observe(source: String, loader: ClassLoader) =
@@ -100,6 +110,9 @@ class ChromeModule : XposedModule() {
             record("probe_stopped", "stage=$stage;reason=linkage_error")
         }
     }
+
+    private fun recordHostLab(event: String, fields: String) =
+        log(Log.INFO, "CEMProbe", "phase=0.5;event=$event;$fields")
 
     private fun record(event: String, fields: String) =
         log(Log.INFO, "CEMProbe", "phase=0;event=$event;$fields")

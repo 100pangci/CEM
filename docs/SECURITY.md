@@ -1,6 +1,12 @@
 # 安全模型与边界
 
-## 当前 APK 的边界
+## Phase 0.5 实验新增边界
+
+- 只有带 `-PcemHostLabToken` 的 Debug APK 能进入 Java 执行实验；默认 Debug 和 Release 的 token 均为空。此开关不是扩展认证机制，不生成网页可用的特权接口。固定脚本在调用前再次核对 RFH 的已提交夹具 URL、普通模式、对象归属及主线程；renderer 内也复核完整 URL 和夹具状态。输出只含固定枚举，不记录 JS 原始回调字符串或宿主 ID。观察、待处理调用与执行次数均有界，超时停用。
+- ADB CDP 只在独占开发机/测试设备使用，必须使用 Chrome 自带的授权路径。在一次性 OTR 中只连接刚建的测试 target，不枚举既有页面。临时 PC loopback 转发仍是**本机完整浏览器调试权限**，不是网页或应用认证；关闭连接并撤销正反向转发，禁止作为模块传输。APK 不监听、不转发也不启停 DevToolsServer。
+- 夹具 DOM 事件与属性只测时序或隔离，不认证扩展身份；真实 Java 回调也不等于任意异步可信消息。离线 RPC 权限门的通过不能代替对 `Runtime.bindingCalled`、Frame/Document/Profile 映射和权限撤销的真实 Android 验证。
+
+## 常规 APK / Phase 0 探针的边界
 
 - `dev.cem.probe` 是开发探针，不是扩展运行时。无导出组件、网络权限、调试服务器、网页桥、脚本执行或扩展安装功能。Debug 签名不能作为正式发布签名。
 - 由设备所有者显式启用作用域 `com.android.chrome`。模块还要求首个包和进程名都精确匹配 Stable 主进程；不会在系统服务、其他 Chrome 渠道或 renderer 中执行探针逻辑。作用域不是包签名认证：只在确认 Play 安装来源的隔离测试设备启用；不要把包名用作未来特权判据。

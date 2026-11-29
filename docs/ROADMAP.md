@@ -8,9 +8,17 @@
 
 退出条件：能对一个具体的 Play Stable 构建同时给出来源、版本、签名、Split、架构和首次运行探针证据。若拿不到设备或 APK，此里程碑保留为未完成，不能凭桌面替代。
 
-## Phase 1：最小运行时（未开始）
+## Phase 0.5：宿主原型（部分通过）
 
-先过宿主能力门槛：稳定标识 Browser/Tab/文档/frame/Profile；早于首脚本的注册时机；隔离世界；经宿主认证的有限双向消息。破坏任何安全条件即暂停，不以普通脚本注入替代。
+- Java RFH 固定 World 与官方 USB ADB CDP 顶层夹具已有 ARM64 真机证据；常规 APK 默认不激活实验。
+- 下一道门槛是能在不开放完整调试权限的情况下获得经授权的私有 Transport，并用真实 doc/frame/session 关联上下文，测量导航、BFCache、prerender、renderer 崩溃与恢复和分区隔离。必须单独验证未接管目标的第一次导航。
+- Java APK 固定 World 已确认与 Chrome 自身调用共享入口，不选作通用扩展隔离后端。若生产传输不满足约束，继续找宿主侧时序接入点，而不是修改 Chromium 安全检查。
+
+## Phase 1：离线基础设施可先开发，Chrome 运行时未放行
+
+本轮先落地离线 Unpacked Manifest 读取、MV3 子集校验及 content script 匹配。未开发 Chrome 安装调度、`chrome.runtime` 或 `storage.local`。
+
+继续运行时须先过宿主能力门槛：稳定标识 Browser/Tab/文档/frame/Profile；早于首脚本的注册时机；隔离世界；经宿主认证的有限双向消息。破坏任何安全条件即暂停，不以普通脚本注入替代。
 
 - 两个未修改 MV3 本地扩展，从解析 Manifest 到 `document_start` 实际调度；实现 `runtime` 的明确子集与 `storage.local` 的扩展/Profile 分区。用夹具页面同步读到的先后顺序验证，不只看日志。
 - 页面刷新、标签切换、新标签、同源 iframe、跨站 OOPIF、renderer 重建和 Chrome 重启重复测试。对已提交、回退缓存恢复、预渲染、销毁分别定义语义，不复用过期身份。

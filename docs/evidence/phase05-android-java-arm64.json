@@ -1,0 +1,156 @@
+{
+  "passed": true,
+  "fixture_requests": {
+    "main": 2,
+    "same": 2,
+    "cross": 2,
+    "next": 1
+  },
+  "page_checks": [
+    {
+      "stage": 1,
+      "frame": "cross",
+      "first_script_global_absent": true,
+      "isolated_global_hidden_after_execution": true
+    },
+    {
+      "stage": 1,
+      "frame": "main",
+      "first_script_global_absent": true,
+      "isolated_global_hidden_after_execution": true
+    },
+    {
+      "stage": 1,
+      "frame": "same",
+      "first_script_global_absent": true,
+      "isolated_global_hidden_after_execution": true
+    },
+    {
+      "stage": 2,
+      "frame": "cross",
+      "first_script_global_absent": true,
+      "isolated_global_hidden_after_execution": true
+    },
+    {
+      "stage": 2,
+      "frame": "main",
+      "first_script_global_absent": true,
+      "isolated_global_hidden_after_execution": true
+    },
+    {
+      "stage": 2,
+      "frame": "same",
+      "first_script_global_absent": true,
+      "isolated_global_hidden_after_execution": true
+    },
+    {
+      "stage": 3,
+      "frame": "next",
+      "first_script_global_absent": true,
+      "isolated_global_hidden_after_execution": true
+    }
+  ],
+  "armed": true,
+  "regular_profile_and_main_frame": true,
+  "setup_or_observation_failed": false,
+  "evaluations": [
+    [
+      "same",
+      "1",
+      "passed"
+    ],
+    [
+      "cross",
+      "1",
+      "passed"
+    ],
+    [
+      "main",
+      "1",
+      "passed"
+    ],
+    [
+      "same",
+      "2",
+      "passed"
+    ],
+    [
+      "cross",
+      "2",
+      "passed"
+    ],
+    [
+      "main",
+      "2",
+      "passed"
+    ],
+    [
+      "same",
+      "1",
+      "passed"
+    ],
+    [
+      "cross",
+      "1",
+      "passed"
+    ],
+    [
+      "main",
+      "1",
+      "passed"
+    ],
+    [
+      "same",
+      "2",
+      "passed"
+    ],
+    [
+      "cross",
+      "2",
+      "passed"
+    ],
+    [
+      "main",
+      "2",
+      "passed"
+    ],
+    [
+      "next",
+      "1",
+      "passed"
+    ],
+    [
+      "next",
+      "2",
+      "passed"
+    ]
+  ],
+  "frames": [
+    [
+      "same",
+      "false"
+    ],
+    [
+      "cross",
+      "false"
+    ],
+    [
+      "same",
+      "false"
+    ],
+    [
+      "cross",
+      "false"
+    ]
+  ],
+  "host_events": {
+    "TabObserved": 1,
+    "WebContentsChanged": 1,
+    "FrameCreated": 5,
+    "NavigationStarted": 2,
+    "FrameDestroyed": 7,
+    "PrimaryPageChanged": 2,
+    "NavigationFinished": 2,
+    "PrimaryDomLoaded": 2
+  }
+}

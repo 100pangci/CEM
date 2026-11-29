@@ -1,6 +1,13 @@
 # 架构：先测宿主能力，再建设运行时
 
-## 当前已实现
+## Phase 0.5 的实现边界
+
+- `host/Chrome158Bindings` 封存指定 APK 反射签名；`Chrome158Host` 通过主线程既有代理回调关联 Tab / WebContents / Profile / RFH；`JavaExecutionLab` 仅有内置夹具调用。v0.3 只读回归保留，opt-in Debug 不重复注册两套生命周期 Hook。
+- `HostContract` 将模块映射键（Browser 会话 UUID、Profile 分区、Tab 代际、WebContents 代际）与宿主 Tab ID、RFH `(childId,routingId)` 区分。进程重启清空模块映射；RFH 不是逻辑 frame 或文档。Java 路线不构造 `DocumentKey` 或 `ExecutionContextKey`；每次观测切换的失效标记只用于拒绝晚回调。URL、标题、指针和计数都不用作文档身份。
+- 回调类型区分 `TabObserved` 和 `TabCreated`、`NavigationFinished` 和 `NavigationCommitted`、`PrimaryPageChanged` 和 `DocumentCreated`。标题只触发固定夹具；生产 `HostCapabilities` 为空，不把实验报告转为扩展授权。BFCache / prerender 激活与销毁应由可信的宿主标识或受授权 CDP 会话驱动，再分别复验。
+- `bridge/cdp` 只依赖已授权的抽象传输，按请求 ID 和 session 路由；超时、取消、detach 或断连清理，队列按帧数和累计字符限制。断连是终态，恢复必须由调用方重验身份并新建连接，不自动重放。PC 端 CDP 测试脚本独立，不进入 APK。`bridge/rpc` 只允许由可信入口签发并撤销的上下文租约调用无副作用的 fixture echo；与真实 Chrome session/frame/document 的发证尚未接通。
+
+## Phase 0 保留实现
 
 - `app/`：单一最小 Android 应用包；`META-INF/xposed` 声明现代 libxposed 入口。无 Activity、Compose、Service 或 JNI。当前不接管 Chrome 的功能。
 - `ChromeModule`：处理 API 102 生命周期、进程/包范围和探针。启动时一次性观察 `Instrumentation.callApplicationOnCreate`，先交回原调用，再用 `Application.createContextForSplit("chrome")` 检查 Split 的 ClassLoader，然后解除启动观察。
@@ -8,7 +15,9 @@
 - `tests/desktop-cdp.mjs`：启动临时桌面 Chrome；用独立的测试 HTML 实际观测首个页面脚本的执行结果。脚本直接读取两个 MV3 fixture 的 JS，不读取 Manifest 来驱动调度，不调用 Android 模块。桌面 CDP 不进入 APK。
 - `tools/`：离线证据采集，不参与模块运行。
 
-## Phase 1 的模块边界（未实现）
+## Phase 1 的模块边界（仅离线 Manifest 基础）
+
+`runtime/manifest` 可从显式授权的受控目录读取 `manifest.json`，限长、拒绝符号链接并严格校验一个 MV3 子集。匹配器分别处理 `matches` / `exclude_matches`、`all_frames`、`run_at` 与 ISOLATED；不加载或执行脚本。目录必须由调用方控制；该读取器不是针对可并发置换目录树的生产隔离边界。Manifest JSON 目前采用库的重复键后值覆盖语义，发布前应确定与目标规范一致或显式拒绝重复键。没有运行时 API、存储、安装调度或生成成功占位。
 
 | 层 | 负责 | 不负责 |
 |---|---|---|

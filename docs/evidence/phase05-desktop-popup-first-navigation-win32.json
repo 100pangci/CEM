@@ -1,0 +1,164 @@
+{
+  "phase": "05",
+  "title": "Direct window.open first-navigation desktop CDP boundary",
+  "date": "2026-11-29",
+  "environment": {
+    "os": "Windows 11 Pro for Workstations 10.0.26200",
+    "platform": "win32",
+    "browser": "Chrome/158.0.8127.37",
+    "protocol": "1.3",
+    "node": "v24.12.0",
+    "mode": "headless=new",
+    "profile": "temporary mkdtemp profile; never a daily profile",
+    "fixture": "two MV3 content scripts (cem-fixture-a/b) injected as isolated worlds plus a fixed binding payload",
+    "network": "loopback HTTP server only (127.0.0.1, and localhost for the cross-origin control)"
+  },
+  "reproduce": {
+    "command": "timeout 150 node tests/desktop-cdp.mjs '/c/Program Files/Google/Chrome/Application/chrome.exe'",
+    "runs": 2,
+    "exitCodes": [0, 0],
+    "note": "Exit 0 means the fixed assertions passed. The same-origin direct popup is deliberately reported through directPopup.passed and remains false; the cross-origin control is asserted."
+  },
+  "result": {
+    "sameOriginDirectPopup": {
+      "passed": false,
+      "waitingForDebugger": true,
+      "targetUrlAtAttach": "",
+      "initialDefaultContextOrigin": "http://127.0.0.1:52157",
+      "a": null,
+      "b": null,
+      "contextsRecreated": false,
+      "evidence": "docs/evidence/phase05-desktop-cdp-chrome158-win32.json"
+    },
+    "crossOriginDirectPopupControl": {
+      "passed": true,
+      "waitingForDebugger": true,
+      "targetUrlAtAttach": "",
+      "initialDefaultContextOrigin": "http://127.0.0.1:52157",
+      "a": "ready",
+      "b": "ready",
+      "contextsRecreated": true,
+      "evidence": "docs/evidence/phase05-desktop-cdp-chrome158-win32.json"
+    },
+    "reloadAfterDirectPopup": {
+      "passed": true,
+      "note": "Reload is not a direct first navigation; it recreates the document/contexts and therefore does not establish first-navigation coverage."
+    }
+  },
+  "instrumentedTimeline": {
+    "note": "Supplementary observation from a temporary diagnostic run of the same fixture logic (not a committed test). Times are milliseconds from process start. The committed test records the decisive before/after context uniqueIds in phase05-desktop-cdp-chrome158-win32.json.",
+    "sameOriginPopup": [
+      { "at": 6631, "event": "Runtime.executionContextCreated", "detail": "default context id=8 origin=http://127.0.0.1:55363; target URL at attach was empty" },
+      { "at": 6633, "event": "Runtime.executionContextCreated", "detail": "isolated context id=9 name=cem-fixture-a" },
+      { "at": 6633, "event": "Runtime.bindingCalled", "detail": "binding payload=cem-check-only in context 9 (initial empty document)" },
+      { "at": 6636, "event": "Runtime.executionContextCreated", "detail": "isolated context id=10 name=cem-fixture-b" },
+      { "at": 6636, "event": "Runtime.bindingCalled", "detail": "binding payload=cem-check-only in context 10 (initial empty document)" },
+      { "at": 6640, "event": "setup:ready", "detail": "Page.addScriptToEvaluateOnNewDocument completed before Runtime.runIfWaitingForDebugger" },
+      { "at": 6644, "event": "Page.frameNavigated", "detail": "http://127.0.0.1:55363/popup?n=0" },
+      { "at": 6651, "event": "firstScript", "detail": "__cemFirst={a:null,b:null}; same default/isolated context ids 8/9/10" },
+      { "at": 6962, "event": "contextsAfter", "detail": "uniqueIds still 8/9/10; no new execution context was created" }
+    ],
+    "crossOriginPopupControl": [
+      { "at": 8298, "event": "Runtime.executionContextCreated", "detail": "default context id=17 origin=http://127.0.0.1:55363; target URL at attach was empty" },
+      { "at": 8301, "event": "Runtime.executionContextCreated", "detail": "isolated context id=18 name=cem-fixture-a" },
+      { "at": 8303, "event": "Runtime.executionContextCreated", "detail": "isolated context id=19 name=cem-fixture-b" },
+      { "at": 8312, "event": "setup:ready", "detail": "same setup ordering as the same-origin popup" },
+      { "at": 8315, "event": "Runtime.executionContextsCleared", "detail": "contexts cleared" },
+      { "at": 8316, "event": "Page.frameNavigated", "detail": "http://localhost:55363/cross?popup" },
+      { "at": 8324, "event": "Runtime.executionContextCreated", "detail": "new default context id=4 origin=http://localhost:55363" },
+      { "at": 8324, "event": "Runtime.executionContextCreated", "detail": "new isolated context id=5 name=cem-fixture-a; binding called" },
+      { "at": 8325, "event": "Runtime.executionContextCreated", "detail": "new isolated context id=6 name=cem-fixture-b; binding called" },
+      { "at": 8332, "event": "firstScript", "detail": "__cemFirst={a:ready,b:ready}" }
+    ]
+  },
+  "sourceEvidence": [
+    {
+      "file": "content/browser/devtools/protocol/target_handler.cc",
+      "lines": "905-916",
+      "commit": "c0b8fa385c912c12698a49b9e82f792df7fbb6e0",
+      "url": "https://chromium.googlesource.com/chromium/src/+/c0b8fa385c912c12698a49b9e82f792df7fbb6e0/content/browser/devtools/protocol/target_handler.cc",
+      "finding": "The code states that initial window.open() navigations are throttled on the renderer side and the main request is not sent until Runtime.runIfWaitingForDebugger; therefore no browser-side RequestThrottle is added for opener + initial empty document + renderer-initiated navigation."
+    },
+    {
+      "file": "content/browser/devtools/browser_devtools_agent_host.cc",
+      "lines": "160-168",
+      "commit": "c0b8fa385c912c12698a49b9e82f792df7fbb6e0",
+      "url": "https://chromium.googlesource.com/chromium/src/+/c0b8fa385c912c12698a49b9e82f792df7fbb6e0/content/browser/devtools/browser_devtools_agent_host.cc",
+      "finding": "Top-level auto-attach attaches pages as soon as they are created, because otherwise a target with no network activity would never be throttled."
+    },
+    {
+      "file": "content/browser/devtools/protocol/page_handler.cc",
+      "lines": "794-821",
+      "commit": "c0b8fa385c912c12698a49b9e82f792df7fbb6e0",
+      "url": "https://chromium.googlesource.com/chromium/src/+/c0b8fa385c912c12698a49b9e82f792df7fbb6e0/content/browser/devtools/protocol/page_handler.cc",
+      "finding": "Page.addScriptToEvaluateOnNewDocument stores the script in browser_originating_session_state.scripts_to_evaluate_on_new_document; the script is evaluated for documents created after registration."
+    },
+    {
+      "file": "third_party/blink/renderer/core/inspector/inspector_page_agent.cc",
+      "lines": "704-713",
+      "commit": "c0b8fa385c912c12698a49b9e82f792df7fbb6e0",
+      "url": "https://chromium.googlesource.com/chromium/src/+/c0b8fa385c912c12698a49b9e82f792df7fbb6e0/third_party/blink/renderer/core/inspector/inspector_page_agent.cc",
+      "finding": "For a new popup, Page.addScriptToEvaluateOnNewDocument may run after Runtime.enable forced main-context creation; IsPausedForNewWindow() sets run_immediately=true, so the injected script runs in the existing initial empty document."
+    },
+    {
+      "file": "third_party/blink/renderer/core/loader/document_loader.cc",
+      "lines": "2767-2800",
+      "commit": "c0b8fa385c912c12698a49b9e82f792df7fbb6e0",
+      "url": "https://chromium.googlesource.com/chromium/src/+/c0b8fa385c912c12698a49b9e82f792df7fbb6e0/third_party/blink/renderer/core/loader/document_loader.cc",
+      "finding": "ShouldReuseDOMWindow returns true only when the existing document is the initial empty document and the new origin is accessible; a same-origin window.open() therefore reuses the existing LocalDOMWindow."
+    },
+    {
+      "file": "third_party/blink/renderer/core/loader/document_loader.cc",
+      "lines": "2964-2996",
+      "commit": "c0b8fa385c912c12698a49b9e82f792df7fbb6e0",
+      "url": "https://chromium.googlesource.com/chromium/src/+/c0b8fa385c912c12698a49b9e82f792df7fbb6e0/third_party/blink/renderer/core/loader/document_loader.cc",
+      "finding": "The comment and implementation describe the window.open() secure transition: Blink reuses the existing LocalDOMWindow for the network load and calls ClearForReuse() instead of installing a new window. This preserves the window/global identity across the initial empty document and the first real document."
+    },
+    {
+      "file": "third_party/blink/renderer/core/exported/web_dev_tools_agent_impl.cc",
+      "lines": "555-569",
+      "commit": "c0b8fa385c912c12698a49b9e82f792df7fbb6e0",
+      "url": "https://chromium.googlesource.com/chromium/src/+/c0b8fa385c912c12698a49b9e82f792df7fbb6e0/third_party/blink/renderer/core/exported/web_dev_tools_agent_impl.cc",
+      "finding": "WaitForDebuggerWhenShown only sets a flag; DidShowNewWindow later calls PauseForPageWait. The renderer-side pause is tied to the new window being shown, not to installing new-document scripts."
+    },
+    {
+      "file": "content/renderer/render_frame_impl.cc",
+      "lines": "6883-6889",
+      "commit": "c0b8fa385c912c12698a49b9e82f792df7fbb6e0",
+      "url": "https://chromium.googlesource.com/chromium/src/+/c0b8fa385c912c12698a49b9e82f792df7fbb6e0/content/renderer/render_frame_impl.cc",
+      "finding": "When CreateNewWindowReply.wait_for_debugger is true, the renderer calls WaitForDebuggerWhenShown on the new frame widget."
+    },
+    {
+      "file": "content/browser/renderer_host/render_frame_host_impl.cc",
+      "lines": "11148-11177",
+      "commit": "c0b8fa385c912c12698a49b9e82f792df7fbb6e0",
+      "url": "https://chromium.googlesource.com/chromium/src/+/c0b8fa385c912c12698a49b9e82f792df7fbb6e0/content/browser/renderer_host/render_frame_host_impl.cc",
+      "finding": "CreateNewWindowReply carries wait_for_debugger, derived from ShouldWaitForDebuggerInWindowOpen(), which is true when a browser-level TargetHandler has auto-attach enabled."
+    },
+    {
+      "file": "content/browser/devtools/frame_auto_attacher.cc",
+      "lines": "155-164",
+      "commit": "c0b8fa385c912c12698a49b9e82f792df7fbb6e0",
+      "url": "https://chromium.googlesource.com/chromium/src/+/c0b8fa385c912c12698a49b9e82f792df7fbb6e0/content/browser/devtools/frame_auto_attacher.cc",
+      "finding": "For late subframe navigation the code explicitly cannot honor wait_for_debugger_on_start; this is a related auto-attach limitation and shows waitingForDebugger is not by itself a first-script guarantee."
+    }
+  ],
+  "interpretation": {
+    "summary": "The same-origin direct popup is paused and attached (waitingForDebugger=true), but its first real document reuses the initial empty document's LocalDOMWindow. The isolated worlds were created and the fixture scripts ran immediately in that initial empty document; because the execution contexts are not recreated for the reused window, the fixture listeners are attached to the old Document. The page's first inline script then runs in the new Document and observes a=null,b=null.",
+    "control": "A cross-origin direct popup does not satisfy ShouldReuseDOMWindow, so Blink installs a new LocalDOMWindow, clears/recreates execution contexts, and the injected first-document scripts run. The control passes with a=ready,b=ready.",
+    "whyReloadIsNotEvidence": "Reloading the popup creates a new document after the initial empty document and does not exercise the first-navigation reuse path.",
+    "scope": "This is a desktop CDP fixture result on Chrome 158.0.8127.37. It does not establish Android behavior, extension installation, or a production injection route."
+  },
+  "securityBoundary": [
+    "Chrome was launched with a temporary user-data-dir and a random loopback DevTools port; no daily profile was used.",
+    "Only a loopback HTTP fixture was served; no external service received project, account, URL, cookie, or page data.",
+    "The test does not use a fixed sleep to wait for injection, does not inject after navigation, and does not change the same-origin assertion to mask the failure; the existing popup reload is reported separately and is not used as first-navigation evidence.",
+    "No exploit, privilege escalation, Android module port forwarding, or security-boundary weakening was performed."
+  ],
+  "limitations": [
+    "Headless new only; headed Chrome and other Chrome versions were not measured.",
+    "The cross-origin control depends on localhost resolving to loopback.",
+    "CDP event ordering is not a stable API; the decisive observation is execution-context uniqueId identity before and after the first script.",
+    "No Android, performance, service-worker, extension-install, or production-runtime claim is made."
+  ]
+}

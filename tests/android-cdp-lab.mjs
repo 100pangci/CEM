@@ -1,0 +1,477 @@
+// Android CDP transport lab: official ADB forward -> Chrome DevTools browser socket.
+//
+// Safety contract (keep if extending this file):
+// * Never call /json/list, /json/new, Target.getTargets or browser-level setAutoAttach.
+//   Those would expose the daily profile's tab URLs, which this lab must not read.
+// * Only create and attach to a target inside a fresh disposable browser context
+//   (off-the-record). Fail closed if the context cannot be created; never fall back
+//   to the default profile.
+// * Reserve ports with `tcp:0` and remove only the exact ports ADB assigned to us.
+//   Never use --remove-all and never touch forwards/reverses this process did not create.
+// * The /json/version GET is a fixed loopback URL with redirects disabled; the
+//   advertised WebSocket must be ws://127.0.0.1:<same port>/devtools/browser[/<guid>].
+// * Consume Runtime events only from the fixture target's flattened session.
+// * Do not restart, force-stop, root, hook or change Chrome settings/data.
+//
+// Usage: node tests/android-cdp-lab.mjs <serial> [--multi-world]
+//   --multi-world also validates two isolated worlds and a MAIN-world replay
+//   negative control. It has not yet been run on a device.
+
+import { execFileSync } from 'node:child_process';
+import { createServer, get as httpGet } from 'node:http';
+import { once } from 'node:events';
+
+const args = process.argv.slice(2);
+const positional = args.filter(arg => !arg.startsWith('--'));
+const SERIAL = positional[0];
+const MULTI_WORLD = args.includes('--multi-world');
+if (positional.length !== 1 || !SERIAL ||
+    args.some(arg => arg.startsWith('--') && arg !== '--multi-world') ||
+    !/^[\w.:[\]-]+$/.test(SERIAL)) {
+  throw new Error('Usage: node tests/android-cdp-lab.mjs <serial> [--multi-world]');
+}
+
+const BINDING = 'cemFixtureBinding';
+const BINDING_PREFIX = 'cem-check-only';
+const TIMEOUT = 8000;
+const ADB_TIMEOUT = 15000;
+const LETTERS = MULTI_WORLD ? ['a', 'b'] : ['a'];
+const ALL_LETTERS = ['a', 'b'];
+const WORLDS = new Map(LETTERS.map(letter => [`cem-lab-${letter}`, letter]));
+
+const sleep = ms => new Promise(resolve => {
+  const timer = setTimeout(resolve, ms);
+  timer.unref?.();
+});
+const withTimeout = (promise, label, ms = TIMEOUT) => Promise.race([
+  promise,
+  sleep(ms).then(() => { throw new Error(`Timed out: ${label}`); }),
+]);
+
+function adb(...parts) {
+  return execFileSync('adb', ['-s', SERIAL, ...parts], {
+    encoding: 'utf8', timeout: ADB_TIMEOUT, stdio: ['ignore', 'pipe', 'pipe'],
+  }).replace(/\r/g, '');
+}
+
+function assignedPort(output, label) {  const lines = output.trim().split(/\r?\n/).filter(Boolean);
+  if (lines.length !== 1 || !/^\d{1,5}$/.test(lines[0])) {
+    throw new Error(`${label} did not report exactly one numeric port: ${JSON.stringify(output.trim())}`);
+  }
+  const port = Number(lines[0]);
+  if (port < 1 || port > 65535) throw new Error(`${label} reported an invalid port: ${port}`);
+  return port;
+}
+
+// tcp:0 lets ADB pick a free port and print it; we only ever remove that exact port.
+function reserveReverse(hostPort) {
+  return assignedPort(
+    adb('reverse', '--no-rebind', 'tcp:0', `tcp:${hostPort}`), 'adb reverse tcp:0');
+}
+
+function reserveForward() {
+  return assignedPort(
+    adb('forward', '--no-rebind', 'tcp:0', 'localabstract:chrome_devtools_remote'),
+    'adb forward tcp:0');
+}
+
+// Direct TCP to 127.0.0.1, no proxy, no redirect following, bounded body.
+function getLoopbackJson(port, path) {
+  return new Promise((resolve, reject) => {
+    const request = httpGet({
+      host: '127.0.0.1', port, path, agent: false,
+      headers: { Accept: 'application/json', Connection: 'close' },
+    }, response => {
+      if (response.statusCode !== 200) {
+        response.resume();
+        reject(new Error(`HTTP ${response.statusCode}`));
+        return;
+      }
+      if (!/^application\/json\b/i.test(response.headers['content-type'] ?? '')) {
+        response.resume();
+        reject(new Error('response is not JSON'));
+        return;
+      }
+      const chunks = [];
+      let size = 0;
+      response.on('data', chunk => {
+        size += chunk.length;
+        if (size > 65536) {
+          response.destroy(new Error('response too large'));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      response.on('error', reject);
+      response.on('end', () => {
+        try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch (error) { reject(error); }
+      });
+    });
+    request.setTimeout(TIMEOUT, () => request.destroy(new Error('request timeout')));
+    request.on('error', reject);
+  });
+}
+
+// Fixture page. The first inline script records what the isolated world did before it ran.
+// At document_start documentElement can still be null, so the isolated world sets an
+// attribute from a synchronous listener during the page's own first event dispatch.
+const PAGE = `<!doctype html><meta charset="utf-8"><title>CEM Android CDP lab</title>
+<script>
+  document.dispatchEvent(new Event('cem:first-script'));
+  window.__cemFirst = Object.freeze({
+    a: document.documentElement.getAttribute('data-cem-a'),
+    b: document.documentElement.getAttribute('data-cem-b'),
+    aVisible: typeof window.cemOnlyA !== 'undefined',
+    bVisible: typeof window.cemOnlyB !== 'undefined',
+    bindingVisible: typeof window.${BINDING} !== 'undefined',
+    documentId: crypto.randomUUID(),
+  });
+</script><h1>CEM Android CDP lab</h1>`;
+
+function injectedFor(letter) {
+  return `
+  window.cemOnly${letter.toUpperCase()} = true;
+  if (typeof window.${BINDING} === 'function') window.${BINDING}(${JSON.stringify(`${BINDING_PREFIX}:${letter}`)});
+  document.addEventListener('cem:first-script', () => {
+    document.documentElement.setAttribute('data-cem-${letter}', 'ready');
+  }, { once: true });
+`;
+}
+
+const requests = Object.fromEntries(LETTERS.map(letter => [letter, 0]));
+let fixturePort = 0;
+let fixtureListening = false;
+const server = createServer((req, res) => {
+  const letter = req.url?.startsWith('/') ? req.url.slice(1) : '';
+  if (!LETTERS.includes(letter) || req.url !== `/${letter}`) {
+    res.writeHead(404, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' }).end('not found');
+    return;
+  }
+  requests[letter]++;
+  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(PAGE);
+});
+
+let ws;
+let localPort;
+let devicePort;
+let browserContextId;
+let targetId;
+let pageSessionId;
+let sequence = 0;
+let deviceProperties;
+const pending = new Map();
+const contexts = new Map(); // executionContextId -> context description (fixture session only)
+const bindingEvents = [];
+
+function send(method, params = {}, sessionId) {
+  const id = ++sequence;
+  return withTimeout(new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+  }), `CDP ${method}`);
+}
+
+function onMessage(event) {
+  const message = JSON.parse(event.data);
+  if (message.id) {
+    const call = pending.get(message.id);
+    if (!call) return;
+    pending.delete(message.id);
+    if (message.error) call.reject(new Error(`${message.error.message}${message.error.data ? `: ${message.error.data}` : ''}`));
+    else call.resolve(message.result);
+    return;
+  }
+  // Runtime/Page events from any other target must not mutate lab state.
+  if (!pageSessionId || message.sessionId !== pageSessionId) return;
+  if (message.method === 'Runtime.executionContextCreated') {
+    contexts.set(message.params.context.id, message.params.context);
+  } else if (message.method === 'Runtime.executionContextDestroyed') {
+    contexts.delete(message.params.executionContextId);
+  } else if (message.method === 'Runtime.executionContextsCleared') {
+    contexts.clear();
+  } else if (message.method === 'Runtime.bindingCalled' &&
+             message.params.name === BINDING &&
+             message.params.payload.startsWith(`${BINDING_PREFIX}:`)) {
+    bindingEvents.push({
+      sessionId: message.sessionId,
+      contextId: message.params.executionContextId,
+      payload: message.params.payload,
+    });
+  }
+}
+
+function acceptedBinding(event) {
+  const context = contexts.get(event.contextId);
+  const letter = context && WORLDS.get(context.name);
+  return Boolean(letter) && context.auxData?.type === 'isolated' &&
+    event.payload === `${BINDING_PREFIX}:${letter}`;
+}
+
+async function waitFor(label, read, timeout = TIMEOUT) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    const value = await read();
+    if (value !== undefined) return value;
+    await sleep(50);
+  }
+  throw new Error(`Timed out: ${label}`);
+}
+
+async function evaluate(sessionId, expression, contextId) {
+  const { result, exceptionDetails } = await send('Runtime.evaluate', {
+    expression, returnByValue: true, ...(contextId ? { contextId } : {}),
+  }, sessionId);
+  if (exceptionDetails) throw new Error(`Fixture JS: ${exceptionDetails.text}`);
+  return result.value;
+}
+
+async function currentFirst(sessionId) {
+  // The context is torn down between navigations; a failed poll simply means "not yet".
+  try { return await evaluate(sessionId, 'window.__cemFirst'); } catch { return undefined; }
+}
+
+function validateWebSocketUrl(raw) {
+  if (typeof raw !== 'string') throw new Error('DevTools did not advertise a websocket URL');
+  const url = new URL(raw); // throws on garbage
+  if (url.protocol !== 'ws:' || url.hostname !== '127.0.0.1' ||
+      Number(url.port) !== localPort || url.username || url.password ||
+      url.search || url.hash) {
+    throw new Error('DevTools advertised a non-strict-loopback websocket URL');
+  }
+  // Fixed browser endpoint, optionally with a per-browser GUID. No page targets.
+  if (!/^\/devtools\/browser(?:\/[0-9a-f-]{8,})?$/i.test(url.pathname)) {
+    throw new Error(`Unexpected DevTools websocket path: ${url.pathname}`);
+  }
+  return url;
+}
+
+async function cleanup() {
+  const errors = [];
+  const attempt = async (label, fn) => {
+    try { await fn(); } catch (error) { errors.push(`${label}: ${String(error.message).split('\n')[0]}`); }
+  };
+
+  if (ws?.readyState === WebSocket.OPEN && browserContextId) {
+    // disposeOnDetach is a second line of defence if either call fails.
+    await attempt('close target', () => withTimeout(send('Target.closeTarget', { targetId }), 'cleanup closeTarget', 3000));
+    await attempt('dispose context', () => withTimeout(
+      send('Target.disposeBrowserContext', { browserContextId }), 'cleanup disposeBrowserContext', 3000));
+  }
+  await attempt('close websocket', async () => {
+    if (!ws || ws.readyState === WebSocket.CLOSED) return;
+    const closed = new Promise(resolve => {
+      ws.addEventListener('close', resolve, { once: true });
+      ws.addEventListener('error', resolve, { once: true });
+    });
+    ws.close();
+    await withTimeout(closed, 'cleanup websocket close', 3000);
+  });
+  await attempt('remove forward', () => {
+    // Only the exact port ADB assigned to this process.
+    if (localPort) adb('forward', '--remove', `tcp:${localPort}`);
+  });
+  await attempt('remove reverse', () => {
+    if (devicePort) adb('reverse', '--remove', `tcp:${devicePort}`);
+  });
+  await attempt('close fixture server', async () => {
+    if (!fixtureListening) return;
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  });
+  return errors;
+}
+
+let failure;
+let cleanupErrors = [];
+try {
+  const policy = adb('shell', 'dumpsys', 'window', 'policy');
+  if (/^\s*inputRestricted=true\s*$/m.test(policy)) throw new Error('Device is locked; unlock it before the fixture test');
+  deviceProperties = {
+    android: adb('shell', 'getprop', 'ro.build.version.release').trim(),
+    sdk: adb('shell', 'getprop', 'ro.build.version.sdk').trim(),
+  };
+
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  fixtureListening = true;
+  fixturePort = server.address().port;
+
+  devicePort = reserveReverse(fixturePort); // recorded only after tcp:0 reported success
+  localPort = reserveForward();             // recorded only after tcp:0 reported success
+
+  // Only /json/version: browser metadata and the browser websocket path, never page
+  // targets or URLs. Direct loopback HTTP; node:http never follows redirects or proxies.
+  const version = await withTimeout(
+    getLoopbackJson(localPort, '/json/version'), 'DevTools /json/version');
+  if (typeof version.Browser !== 'string') throw new Error('DevTools version payload is incomplete');
+  const wsUrl = validateWebSocketUrl(version.webSocketDebuggerUrl);
+
+  ws = new WebSocket(wsUrl.href);
+  ws.addEventListener('error', () => {}); // keep late socket errors from becoming uncaught
+  ws.addEventListener('message', onMessage);
+  await withTimeout(new Promise((resolve, reject) => {
+    ws.addEventListener('open', resolve, { once: true });
+    ws.addEventListener('error', () => reject(new Error('DevTools websocket failed to open')), { once: true });
+  }), 'DevTools websocket open');
+
+  const browserVersion = await send('Browser.getVersion');
+  const context = await send('Target.createBrowserContext', { disposeOnDetach: true });
+  browserContextId = context.browserContextId;
+  if (!browserContextId) throw new Error('Chrome refused an isolated browser context');
+  const created = await send('Target.createTarget', {
+    url: 'about:blank', browserContextId, newWindow: false,
+  });
+  targetId = created.targetId;
+  const attached = await send('Target.attachToTarget', { targetId, flatten: true });
+  pageSessionId = attached.sessionId;
+  if (!pageSessionId) throw new Error('Could not attach to the isolated fixture target');
+
+  await send('Page.enable', {}, pageSessionId);
+  await send('Runtime.enable', {}, pageSessionId);
+  const scriptIdentifiers = [];
+  for (const [world, letter] of WORLDS) {
+    await send('Runtime.addBinding', { name: BINDING, executionContextName: world }, pageSessionId);
+    const { identifier } = await send('Page.addScriptToEvaluateOnNewDocument', {
+      worldName: world, source: injectedFor(letter),
+    }, pageSessionId);
+    scriptIdentifiers.push(identifier);
+  }
+
+  await send('Page.navigate', { url: `http://127.0.0.1:${devicePort}/a` }, pageSessionId);
+
+  const first = await waitFor('first fixture document', async () => {
+    const value = await currentFirst(pageSessionId);
+    return value && requests.a >= 1 ? value : undefined;
+  });
+  const firstBinding = await waitFor('accepted isolated binding', () =>
+    bindingEvents.find(event => acceptedBinding(event)), 3000);
+  // Snapshot before reload clears the per-document context table.
+  const firstBindingContext = contexts.get(firstBinding.contextId);
+
+  for (const [world] of WORLDS) {
+    await waitFor(`isolated world ${world}`, () =>
+      [...contexts.values()].find(ctx => ctx.name === world));
+  }
+  const isolatedWorlds = {};
+  for (const [world, letter] of WORLDS) {
+    const contextDescription = [...contexts.values()].find(ctx => ctx.name === world);
+    const values = await evaluate(pageSessionId,
+      `[typeof cemOnlyA, typeof cemOnlyB, document.documentElement.getAttribute('data-cem-a'),
+        document.documentElement.getAttribute('data-cem-b'), typeof ${BINDING}]`,
+      contextDescription.id);
+    isolatedWorlds[world] = {
+      cemOnlyA: values[0], cemOnlyB: values[1], domA: values[2], domB: values[3], binding: values[4],
+    };
+    const peers = ALL_LETTERS.filter(other => other !== letter);
+    const own = letter.toUpperCase();
+    const peerGlobalsHidden = peers.every(other =>
+      isolatedWorlds[world][`cemOnly${other.toUpperCase()}`] === 'undefined');
+    isolatedWorlds[world].ownGlobalVisible = isolatedWorlds[world][`cemOnly${own}`] === 'boolean';
+    isolatedWorlds[world].ownDomMarkerReady = isolatedWorlds[world][`dom${own}`] === 'ready';
+    isolatedWorlds[world].peerGlobalsHidden = peerGlobalsHidden;
+  }
+
+  const domMarkersReady = LETTERS.every(letter => first[letter] === 'ready');
+  const mainWorldIsolated = first.aVisible === false && first.bVisible === false &&
+    first.bindingVisible === false;
+  const worldsIsolated = LETTERS.every(letter => {
+    const value = isolatedWorlds[`cem-lab-${letter}`];
+    return value.ownGlobalVisible && value.ownDomMarkerReady && value.peerGlobalsHidden &&
+      value.binding === 'function';
+  });
+  const injectedBeforeFirstScript = domMarkersReady && mainWorldIsolated && worldsIsolated;
+
+  // Lab-only negative control: place the same binding name in the page's MAIN world and
+  // replay the exact payload. It must be classified as rejected by context identity.
+  let mainReplayRejected = null;
+  if (MULTI_WORLD) {
+    const { frameTree } = await send('Page.getFrameTree', {}, pageSessionId);
+    const frameId = frameTree.frame.id;
+    const mainContext = [...contexts.values()].find(ctx =>
+      ctx.auxData?.isDefault && ctx.auxData?.frameId === frameId);
+    if (!mainContext) throw new Error('Could not locate the MAIN-world context');
+    const before = bindingEvents.length;
+    await send('Runtime.addBinding', { name: BINDING, executionContextId: mainContext.id }, pageSessionId);
+    await evaluate(pageSessionId, `${BINDING}(${JSON.stringify(`${BINDING_PREFIX}:a`)})`, mainContext.id);
+    mainReplayRejected = await waitFor('MAIN replay classified as rejected', () =>
+      bindingEvents.slice(before).some(event => !acceptedBinding(event)) ? true : undefined, 3000)
+      .catch(() => false);
+  }
+
+  // Reload must get a new document but the same guarantee on every navigation.
+  const beforeReload = bindingEvents.length;
+  await send('Page.reload', {}, pageSessionId);
+  const reloaded = await waitFor('reloaded fixture document', async () => {
+    const value = await currentFirst(pageSessionId);
+    return value && value.documentId !== first.documentId ? value : undefined;
+  });
+  const reloadedBindings = await waitFor('binding after reload in every world', () => {
+    const observed = new Set(bindingEvents.slice(beforeReload)
+      .filter(event => acceptedBinding(event))
+      .map(event => WORLDS.get(contexts.get(event.contextId)?.name)));
+    return LETTERS.every(letter => observed.has(letter)) ? true : undefined;
+  }, 5000).catch(() => false);
+  const reloadPassed = reloaded.a === 'ready' &&
+    LETTERS.every(letter => reloaded[letter] === 'ready') &&
+    reloaded.aVisible === false && reloaded.bVisible === false &&
+    reloaded.bindingVisible === false &&
+    reloaded.documentId !== first.documentId && reloadedBindings === true;
+
+  const report = {
+    device: { ...deviceProperties, chrome: browserVersion.product },
+    transport: {
+      officialAdbForward: true,
+      adbAssignedLocalPort: localPort,
+      adbForwardBindsLoopback: true,
+      abstractSocket: 'localabstract:chrome_devtools_remote',
+      browserWebSocketPath: wsUrl.pathname,
+      browserGuidInPath: /^\/devtools\/browser\/[0-9a-f-]{8,}$/i.test(wsUrl.pathname),
+      jsonVersionOnly: true,
+      jsonVersionTransport: 'node:http',
+      jsonVersionRedirects: 'not-followed',
+    },
+    isolation: {
+      freshDisposableBrowserContext: Boolean(browserContextId),
+      contextUsedForFixtureTarget: true,
+      dailyTargetsEnumerated: false,
+      jsonListRequested: false,
+      targetGetTargetsCalled: false,
+      browserAutoAttachUsed: false,
+      fixtureSessionOnlyRuntimeEvents: true,
+    },
+    fixture: {
+      multiWorld: MULTI_WORLD,
+      worlds: [...WORLDS.keys()],
+      requests,
+      scriptIdentifiers: scriptIdentifiers.map(Boolean),
+      firstScriptSawInjectedDomMarkers: domMarkersReady,
+      mainWorldSawIsolatedGlobals: !mainWorldIsolated,
+      mainWorldSawBinding: first.bindingVisible !== false,
+      isolatedWorlds,
+      bindingAccepted: Boolean(firstBinding),
+      bindingContextName: firstBindingContext?.name ?? null,
+      bindingContextIsIsolated: firstBindingContext?.auxData?.type === 'isolated',
+      mainReplayRejected,
+      injectedBeforeFirstScript,
+      reloadPassed,
+      documentIdsDiffer: reloaded.documentId !== first.documentId,
+    },
+    result: injectedBeforeFirstScript && reloadPassed && Boolean(firstBinding) &&
+      (MULTI_WORLD ? mainReplayRejected === true : true) ? 'pass' : 'fail',
+  };
+  console.log(JSON.stringify(report, null, 2));
+  if (report.result !== 'pass') process.exitCode = 1;
+} catch (error) {
+  failure = error;
+} finally {
+  cleanupErrors = await cleanup();
+  if (cleanupErrors.length) {
+    console.error('cleanup failed:', cleanupErrors.join('; '));
+    process.exitCode = 1;
+  }
+}
+if (failure) {
+  console.error(failure.stack ?? failure.message);
+  process.exitCode = 1;
+}
+if (process.exitCode) console.error('Lab failed');

@@ -1,0 +1,61 @@
+{
+  "device": {
+    "android": "17",
+    "sdk": "37",
+    "chrome": "Chrome/158.0.8127.42"
+  },
+  "transport": {
+    "officialAdbForward": true,
+    "adbForwardBindsLoopback": true,
+    "abstractSocket": "localabstract:chrome_devtools_remote",
+    "browserWebSocketPath": "/devtools/browser",
+    "browserGuidInPath": false,
+    "jsonVersionOnly": true,
+    "jsonVersionTransport": "node:http",
+    "jsonVersionRedirects": "not-followed"
+  },
+  "isolation": {
+    "freshDisposableBrowserContext": true,
+    "contextUsedForFixtureTarget": true,
+    "dailyTargetsEnumerated": false,
+    "jsonListRequested": false,
+    "targetGetTargetsCalled": false,
+    "browserAutoAttachUsed": false,
+    "fixtureSessionOnlyRuntimeEvents": true
+  },
+  "fixture": {
+    "multiWorld": false,
+    "worlds": [
+      "cem-lab-a"
+    ],
+    "requests": {
+      "a": 2
+    },
+    "scriptIdentifiers": [
+      true
+    ],
+    "firstScriptSawInjectedDomMarkers": true,
+    "mainWorldSawIsolatedGlobals": false,
+    "mainWorldSawBinding": false,
+    "isolatedWorlds": {
+      "cem-lab-a": {
+        "cemOnlyA": "boolean",
+        "cemOnlyB": "undefined",
+        "domA": "ready",
+        "domB": null,
+        "binding": "function",
+        "ownGlobalVisible": true,
+        "ownDomMarkerReady": true,
+        "peerGlobalsHidden": true
+      }
+    },
+    "bindingAccepted": true,
+    "bindingContextName": "cem-lab-a",
+    "bindingContextIsIsolated": true,
+    "mainReplayRejected": null,
+    "injectedBeforeFirstScript": true,
+    "reloadPassed": true,
+    "documentIdsDiffer": true
+  },
+  "result": "pass"
+}
