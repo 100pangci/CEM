@@ -39,6 +39,7 @@ object ManifestParser {
         "content_scripts",
         "permissions",
         "key",
+        "icons",
     )
 
     private val KNOWN_UNSUPPORTED_TOP_LEVEL = setOf(
@@ -59,7 +60,6 @@ object ManifestParser {
         "file_browser_handlers",
         "homepage_url",
         "host_permissions",
-        "icons",
         "incognito",
         "minimum_chrome_version",
         "oauth2",
@@ -176,6 +176,7 @@ object ManifestParser {
             val contentScripts = readContentScripts(root)
             val permissions = readPermissions(root)
             val key = readKey(root)
+            val icons = readIcons(root)
 
             if (issues.isNotEmpty()) {
                 return ManifestParseResult.Rejected(issues.toList())
@@ -189,8 +190,32 @@ object ManifestParser {
                     contentScripts = contentScripts,
                     permissions = permissions,
                     key = key,
+                    icons = icons,
                 ),
             )
+        }
+
+        private fun readIcons(root: JsonObject): Map<Int, String> {
+            val element = root["icons"] ?: return emptyMap()
+            if (element !is JsonObject) {
+                report("$.icons", ManifestIssueCode.WRONG_TYPE, "icons must be an object")
+                return emptyMap()
+            }
+            if (element.size > 16) {
+                report("$.icons", ManifestIssueCode.LIMIT_EXCEEDED, "too many icon sizes")
+                return emptyMap()
+            }
+            return buildMap {
+                for ((size, value) in element) {
+                    val pixels = size.toIntOrNull()
+                    val resource = (value as? JsonPrimitive)?.takeIf { it.isString }?.content
+                    if (pixels == null || pixels !in 1..1024 || pixels.toString() != size || resource == null) {
+                        report("$.icons", ManifestIssueCode.INVALID_VALUE, "icons require numeric pixel keys and string paths")
+                    } else if (validateResourcePath(resource, "$.icons.$size")) {
+                        put(pixels, resource)
+                    }
+                }
+            }
         }
 
         private fun readPermissions(root: JsonObject): Set<String> {

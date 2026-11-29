@@ -66,4 +66,4 @@ jobs:
           node --check tests/desktop-cdp.mjs
           node --check tests/android-cdp-lab.mjs
       - name: Validate Android fixture runner syntax
-        run: python3 -I -m py_compile tests/android-host-lab.py tests/android-lifecycle-lab.py
+        run: python3 -I -m py_compile tests/android-host-lab.py tests/android-lifecycle-lab.py tests/android-manager-smoke.py

@@ -1,0 +1,138 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">CEM Extension Manager</string>
+    <string name="app_phase">Phase 1.5 · Local extension manager</string>
+
+    <string name="nav_home">Home</string>
+    <string name="nav_extensions">Extensions</string>
+    <string name="nav_diagnostics">Diagnostics</string>
+
+    <string name="home_heading">Local extension management</string>
+    <string name="home_intro">Install and manage MV3 extensions in CEM private snapshots. All operations stay inside the CEM app and never modify the Chrome APK.</string>
+    <string name="phase_disclaimer">Experimental management UI. This does not mean Chrome or any extension is production-supported.</string>
+
+    <string name="host_title">Host status</string>
+    <string name="host_reported">Host reported</string>
+    <string name="host_not_reported">Host not reported</string>
+    <string name="host_null_detail">No host connection status has been received. Chrome attachment must not be inferred; production runtime, host capabilities and injection timing are all unverified.</string>
+    <string name="host_reported_detail">Status was reported by the host process; production runtime, host capabilities and injection timing remain unverified.</string>
+    <string name="host_api">API version: %1$d</string>
+    <string name="host_chrome">Chrome: %1$s (%2$d)</string>
+    <string name="host_split">Split: %1$s</string>
+    <string name="host_adapter">Adapter: %1$s</string>
+    <string name="host_menu">Menu: %1$s</string>
+    <string name="host_last_error">Host error: %1$s</string>
+    <string name="host_last_error_none">Host error: none</string>
+
+    <string name="chrome_title">Chrome installation</string>
+    <string name="chrome_visible">Installed %1$s (%2$d)</string>
+    <string name="chrome_unknown_version">Installed (version unknown)</string>
+    <string name="chrome_not_visible">Not installed or not visible to CEM</string>
+    <string name="chrome_source_note">Queried from PackageManager. Chrome being installed does not mean CEM is attached or extensions can run.</string>
+
+    <string name="extensions_title">Extensions</string>
+    <string name="extensions_summary">%1$d extensions, %2$d enabled</string>
+    <string name="extensions_empty_title">No extensions installed</string>
+    <string name="extensions_empty_body">Import an MV3 extension from a ZIP or directory. Imports only create a private CEM snapshot and never execute inside Android Chrome.</string>
+    <string name="import_zip">Install from ZIP</string>
+    <string name="import_directory">Import directory</string>
+    <string name="open_diagnostics">View diagnostics</string>
+
+    <string name="limits_title">Current limits</string>
+    <string name="limits_body">· Only a local MV3 subset is supported; CSS, MAIN world, globs and standalone host permissions are rejected, not silently downgraded.\n· Production runtime, host capabilities and injection timing are unverified; Android Chrome still cannot run extensions through CEM.\n· This UI only operates on CEM private snapshots and permission records.</string>
+
+    <string name="extension_id">ID: %1$s</string>
+    <string name="extension_manifest_version">Manifest V%1$d</string>
+    <string name="extension_enabled">Enabled</string>
+    <string name="extension_status_title">Runtime status</string>
+    <string name="extension_status_disabled">Disabled</string>
+    <string name="extension_status_waiting_host">Waiting for host</string>
+    <string name="extension_status_no_production">Host connected, production unsupported</string>
+    <string name="extension_status_note">Enabled is only a local record; a connected host still does not mean a production runtime is available, and this phase does not execute extensions.</string>
+    <string name="extension_permissions_requested">Requested permissions</string>
+    <string name="extension_permissions_granted">Granted</string>
+    <string name="extension_permissions_none">None</string>
+    <string name="extension_matches">Match patterns</string>
+    <string name="extension_exclude_matches">Exclude patterns</string>
+    <string name="extension_timings">Injection timing</string>
+    <string name="extension_details">Details</string>
+    <string name="extension_hide_details">Hide details</string>
+    <string name="extension_update">Update</string>
+    <string name="extension_revoke_permissions">Revoke storage permission</string>
+    <string name="extension_uninstall">Uninstall</string>
+    <string name="extension_storage_note">storage is granted: this only allows local storage.local and does not mean full extension support.</string>
+    <string name="extension_no_storage_grant">storage is not granted; this extension gets storage.local requests rejected.</string>
+    <string name="extension_uninstalled_toast">Uninstalled “%1$s”.</string>
+    <string name="extension_revoked_toast">Revoked the storage permission for “%1$s”.</string>
+
+    <string name="dialog_revoke_title">Revoke storage permission?</string>
+    <string name="dialog_revoke_body">This revokes the storage grant for “%1$s”. The extension stays installed and local storage data is not deleted.</string>
+    <string name="dialog_uninstall_title">Uninstall extension?</string>
+    <string name="dialog_uninstall_body">This disables and deletes the private snapshot and local storage data of “%1$s”. This cannot be undone.</string>
+    <string name="dialog_cancel">Cancel</string>
+    <string name="dialog_revoke_confirm">Revoke</string>
+    <string name="dialog_uninstall_confirm">Uninstall</string>
+
+    <string name="import_title_install">Confirm install</string>
+    <string name="import_title_update">Confirm update</string>
+    <string name="import_preparing">Reading and validating the selection…</string>
+    <string name="import_preparing_zip">ZIP selected; copying to CEM private staging and parsing the manifest.</string>
+    <string name="import_preparing_directory">Directory selected; copying to CEM private staging and parsing the manifest.</string>
+    <string name="import_failed_title">Import failed</string>
+    <string name="import_failed_body">Error code: %1$s</string>
+    <string name="import_failed_note">Nothing was installed or updated; the installed revision is unchanged.</string>
+    <string name="import_retry">Choose again</string>
+    <string name="import_close">Close</string>
+    <string name="import_update_badge">Updating existing extension</string>
+    <string name="import_update_target">Target ID: %1$s</string>
+    <string name="import_permissions_title">Grant permissions</string>
+    <string name="import_permissions_none">This extension requests no supported permissions.</string>
+    <string name="import_permissions_note">Nothing is selected by default. Only checked permissions are granted. Unsupported manifest capabilities are not downgraded or pretended. Without storage, storage.local requests fail.</string>
+    <string name="import_existing_grants">Currently granted: %1$s. Anything unchecked here will be revoked.</string>
+    <string name="import_select_all">Select all</string>
+    <string name="import_select_none">Select none</string>
+    <string name="import_matches_title">Match patterns</string>
+    <string name="import_excludes_title">Exclude patterns</string>
+    <string name="import_timings_title">Injection timing</string>
+    <string name="import_matches_note">Matches and excludes apply per content script; an exclusion affects only its own script and is not a global subtraction.</string>
+    <string name="import_install_note">Confirming writes a private CEM snapshot. New installs start disabled and must be enabled in Extensions. Nothing is installed into Chrome.</string>
+    <string name="import_update_note">Updates require the same release identity and a higher version. This selection replaces granted permissions; any existing grant left unchecked is revoked. If the commit fails, the current revision is kept.</string>
+    <string name="import_confirm_install">Install</string>
+    <string name="import_confirm_update">Update</string>
+    <string name="import_submitting">Submitting…</string>
+    <string name="import_success_installed">Installed “%1$s” (disabled by default).</string>
+    <string name="import_success_updated">Updated “%1$s”.</string>
+    <string name="import_busy_toast">Another import is already in progress.</string>
+    <string name="import_no_selection">No file or directory selected</string>
+    <string name="import_icon_desc">Extension icon</string>
+    <string name="import_cancel">Cancel import</string>
+
+    <string name="diagnostics_title">Diagnostics</string>
+    <string name="diagnostics_chrome_section">Chrome and LSPosed</string>
+    <string name="diagnostics_lsposed_note">LSPosed attachment is based only on host reports; CEM does not probe the LSPosed package separately.</string>
+    <string name="diagnostics_runtime_section">Local runtime</string>
+    <string name="diagnostics_runtime_count">Extensions: %1$d (%2$d enabled)</string>
+    <string name="diagnostics_runtime_error">Last error: %1$s</string>
+    <string name="diagnostics_runtime_error_none">Last error: none</string>
+    <string name="diagnostics_boundaries_section">Verification boundaries</string>
+    <string name="diagnostics_boundary_runtime">Runtime: local offline MV3 subset; only manages snapshots inside CEM.</string>
+    <string name="diagnostics_boundary_capabilities">Host capabilities: unverified; production HostCapabilities is empty.</string>
+    <string name="diagnostics_boundary_timing">Injection timing: unverified; no document_start / end / idle support is claimed.</string>
+    <string name="diagnostics_boundary_chrome">Android Chrome: cannot execute extensions installed by CEM; CEM only keeps local snapshots inside the app.</string>
+    <string name="diagnostics_export_title">Export diagnostics</string>
+    <string name="diagnostics_export_body">Export JSON containing host reports, PackageManager queries, extension counts and capability enums, and error state. It contains no extension IDs or names, site rules, device model, import token, SAF URI or extension file content.</string>
+    <string name="diagnostics_export_action">Export JSON</string>
+    <string name="diagnostics_exporting">Exporting…</string>
+    <string name="diagnostics_export_success">Wrote %1$d bytes.</string>
+    <string name="diagnostics_export_failed">Export failed: %1$s</string>
+    <string name="diagnostics_export_cancelled">Export cancelled</string>
+    <string name="diagnostics_export_file_name">cem-diagnostics-%1$s.json</string>
+    <string name="diagnostics_export_none">Not exported yet.</string>
+
+    <string name="error_operation_failed">Operation failed: %1$s</string>
+    <string name="error_repository_banner">CEM reports: %1$s</string>
+    <string name="action_dismiss">Dismiss</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="action_back">Back</string>
+    <string name="not_available">—</string>
+</resources>

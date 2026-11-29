@@ -14,8 +14,8 @@
 // * Do not restart, force-stop, root, hook or change Chrome settings/data.
 //
 // Usage: node tests/android-cdp-lab.mjs <serial> [--multi-world]
-//   --multi-world also validates two isolated worlds and a MAIN-world replay
-//   negative control. It has not yet been run on a device.
+//   --multi-world also validates two isolated worlds, a MAIN-world replay
+//   negative control and old-context invalidation across reload and navigation.
 
 import { execFileSync } from 'node:child_process';
 import { createServer, get as httpGet } from 'node:http';
@@ -193,8 +193,9 @@ function onMessage(event) {
   } else if (message.method === 'Runtime.bindingCalled' &&
              message.params.name === BINDING &&
              message.params.payload.startsWith(`${BINDING_PREFIX}:`)) {
+    const context = contexts.get(message.params.executionContextId);
     bindingEvents.push({
-      sessionId: message.sessionId,
+      uniqueId: context?.uniqueId,
       contextId: message.params.executionContextId,
       payload: message.params.payload,
     });
@@ -204,8 +205,8 @@ function onMessage(event) {
 function acceptedBinding(event) {
   const context = contexts.get(event.contextId);
   const letter = context && WORLDS.get(context.name);
-  return Boolean(letter) && context.auxData?.type === 'isolated' &&
-    event.payload === `${BINDING_PREFIX}:${letter}`;
+  return Boolean(letter && event.uniqueId && event.uniqueId === context.uniqueId) &&
+    context.auxData?.type === 'isolated' && event.payload === `${BINDING_PREFIX}:${letter}`;
 }
 
 async function waitFor(label, read, timeout = TIMEOUT) {
@@ -343,10 +344,14 @@ try {
     const value = await currentFirst(pageSessionId);
     return value && requests.a >= 1 ? value : undefined;
   });
-  const firstBinding = await waitFor('accepted isolated binding', () =>
-    bindingEvents.find(event => acceptedBinding(event)), 3000);
+  const firstBindings = await waitFor('accepted isolated binding in each World', () => {
+    const accepted = bindingEvents.filter(acceptedBinding);
+    return LETTERS.every(letter => accepted.some(event => event.payload === `${BINDING_PREFIX}:${letter}`))
+      ? accepted : undefined;
+  }, 3000);
   // Snapshot before reload clears the per-document context table.
-  const firstBindingContext = contexts.get(firstBinding.contextId);
+  const firstBindingContext = contexts.get(firstBindings[0].contextId);
+  const firstWorldIdentities = new Set(firstBindings.map(event => event.uniqueId));
 
   for (const [world] of WORLDS) {
     await waitFor(`isolated world ${world}`, () =>
@@ -394,7 +399,8 @@ try {
     await send('Runtime.addBinding', { name: BINDING, executionContextId: mainContext.id }, pageSessionId);
     await evaluate(pageSessionId, `${BINDING}(${JSON.stringify(`${BINDING_PREFIX}:a`)})`, mainContext.id);
     mainReplayRejected = await waitFor('MAIN replay classified as rejected', () =>
-      bindingEvents.slice(before).some(event => !acceptedBinding(event)) ? true : undefined, 3000)
+      bindingEvents.slice(before).some(event => event.uniqueId === mainContext.uniqueId &&
+        event.payload === `${BINDING_PREFIX}:a` && !acceptedBinding(event)) ? true : undefined, 3000)
       .catch(() => false);
   }
 
@@ -405,17 +411,44 @@ try {
     const value = await currentFirst(pageSessionId);
     return value && value.documentId !== first.documentId ? value : undefined;
   });
-  const reloadedBindings = await waitFor('binding after reload in every world', () => {
-    const observed = new Set(bindingEvents.slice(beforeReload)
-      .filter(event => acceptedBinding(event))
-      .map(event => WORLDS.get(contexts.get(event.contextId)?.name)));
-    return LETTERS.every(letter => observed.has(letter)) ? true : undefined;
-  }, 5000).catch(() => false);
-  const reloadPassed = reloaded.a === 'ready' &&
-    LETTERS.every(letter => reloaded[letter] === 'ready') &&
-    reloaded.aVisible === false && reloaded.bVisible === false &&
-    reloaded.bindingVisible === false &&
-    reloaded.documentId !== first.documentId && reloadedBindings === true;
+  function allBindingsSince(index, excluded) {
+    const accepted = bindingEvents.slice(index).filter(event => acceptedBinding(event) && !excluded.has(event.uniqueId));
+    return LETTERS.every(letter => accepted.some(event => event.payload === `${BINDING_PREFIX}:${letter}`))
+      ? accepted : undefined;
+  }
+  async function rejectedContextIds(identities) {
+    for (const uniqueContextId of identities) {
+      try {
+        await send('Runtime.evaluate', { expression: 'true', uniqueContextId, returnByValue: true }, pageSessionId);
+        return false;
+      } catch (error) {
+        if (!/context.*(not found|destroyed)|cannot find.*context/i.test(String(error.message))) return false;
+      }
+    }
+    return true;
+  }
+  function validDocument(page) {
+    return LETTERS.every(letter => page[letter] === 'ready') && !page.aVisible && !page.bVisible && !page.bindingVisible;
+  }
+  const reloadedBindings = await waitFor('binding after reload in every world', () =>
+    allBindingsSince(beforeReload, firstWorldIdentities));
+  const reloadInvalidates = firstBindings.every(event => !acceptedBinding(event)) &&
+    (!MULTI_WORLD || await rejectedContextIds(firstWorldIdentities));
+  const reloadPassed = validDocument(reloaded) && reloadInvalidates;
+  let navigationPassed = null;
+  if (MULTI_WORLD) {
+    const reloadIdentities = new Set(reloadedBindings.map(event => event.uniqueId));
+    const beforeNavigation = bindingEvents.length;
+    await send('Page.navigate', { url: `http://127.0.0.1:${devicePort}/b` }, pageSessionId);
+    const next = await waitFor('navigated fixture document', async () => {
+      const value = await currentFirst(pageSessionId);
+      return value && requests.b > 0 && value.documentId !== reloaded.documentId ? value : undefined;
+    });
+    await waitFor('binding after navigation in every world', () =>
+      allBindingsSince(beforeNavigation, new Set([...firstWorldIdentities, ...reloadIdentities])));
+    navigationPassed = validDocument(next) && reloadedBindings.every(event => !acceptedBinding(event)) &&
+      await rejectedContextIds(reloadIdentities);
+  }
 
   const report = {
     device: { ...deviceProperties, chrome: browserVersion.product },
@@ -448,16 +481,19 @@ try {
       mainWorldSawIsolatedGlobals: !mainWorldIsolated,
       mainWorldSawBinding: first.bindingVisible !== false,
       isolatedWorlds,
-      bindingAccepted: Boolean(firstBinding),
+      bindingAccepted: firstBindings.length >= LETTERS.length,
+      initialBindingsInEveryWorld: true,
       bindingContextName: firstBindingContext?.name ?? null,
       bindingContextIsIsolated: firstBindingContext?.auxData?.type === 'isolated',
       mainReplayRejected,
       injectedBeforeFirstScript,
       reloadPassed,
+      reloadInvalidates,
+      navigationPassed,
       documentIdsDiffer: reloaded.documentId !== first.documentId,
     },
-    result: injectedBeforeFirstScript && reloadPassed && Boolean(firstBinding) &&
-      (MULTI_WORLD ? mainReplayRejected === true : true) ? 'pass' : 'fail',
+    result: injectedBeforeFirstScript && reloadPassed && firstBindings.length >= LETTERS.length &&
+      (!MULTI_WORLD || (mainReplayRejected === true && navigationPassed === true)) ? 'pass' : 'fail',
   };
   console.log(JSON.stringify(report, null, 2));
   if (report.result !== 'pass') process.exitCode = 1;

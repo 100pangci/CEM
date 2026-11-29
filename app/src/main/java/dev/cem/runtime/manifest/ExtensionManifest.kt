@@ -50,4 +50,6 @@ data class ExtensionManifest(
     val permissions: Set<String> = emptySet(),
     /** Optional public key for local ID derivation; never proof of a signed package. */
     val key: String? = null,
+    /** Local PNGs for CEM display only; not an extension resource origin. */
+    val icons: Map<Int, String> = emptyMap(),
 )

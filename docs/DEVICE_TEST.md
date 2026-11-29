@@ -1,10 +1,20 @@
 # Play Stable ARM64 取证与真机验收
 
+## Phase 1.5：管理 App、Chrome 菜单和 IPC
+
+1. 用 JDK 21 和 SDK 36 构建 `./gradlew assembleDebug testDebugUnitTest lintDebug`。默认不要设置 `cemHostLabToken`。在已授权的专用测试机安装 `adb -s "$SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk`。测试前保存未提交输入；不清除 Chrome 数据。
+2. 从启动器打开 **CEM**。先核对尚无宿主会话时显示未连接。把 `tests/fixtures/extension-storage` 的两个文件放在 ZIP 根目录；用它验证 ZIP，再选择复制到共享存储普通子目录的 `tests/fixtures/extension-a` 验证 SAF 文件夹（Android 11+ 不允许直接授权 Downloads 或存储根）。确认前不应写入扩展列表；新装默认禁用。检查查看详情、启停、显式更新、权限撤销、卸载和应用进程重建后的持久化。
+3. 在 LSPosed 中启用 CEM 并只选择 Chrome Stable；重启 Chrome。用已审计的 `158.0.8127.42` / `812704204`、ARM64、Android 17 测普通浏览菜单：只出现一个拼图入口；点按打开 Chrome 原生面板，验证实际列表、从面板启停、从独立 App 更新、再打开面板确认同步。对照普通菜单项、开关重复次数、浅深色、旋转/重建。
+4. 从面板分别打开管理、导入，检查独立 CEM；诊断应显示实际 Chrome 状态，并继续显示 Runtime 不可用。离开 Chrome 进程后会话应断开，重新打开应注册。未知版本不要降级；独立 App 可继续管理。
+5. 执行 `python -I tests/android-manager-smoke.py "$SERIAL"`，要求 CEM 启动并渲染界面，且 Shell UID 被拒绝。手动负例为 `adb -s "$SERIAL" shell content call --uri content://dev.cem.probe.host --method list`（不要传真实令牌或数据，`content` 可能即使报 Java 异常也返回 0）。诊断导出经系统选择器写入本地，确认无 URL、账号、Cookie、扩展内容或原始异常。
+
+功能缺口：尚无生产执行通道；页面 DOM 与运行时存储的实际 Chrome 验收不得标为通过。官方 ADB 多 World 仅是执行实验，和上面管理面分开记录。
+
 ## Phase 1：本地 Runtime 复现（无需设备）
 
 需要 JDK 21、Android SDK 36、Build Tools 36、Node.js 24。运行 `./gradlew testDebugUnitTest --tests dev.cem.runtime.RuntimeFixtureTest`。JVM 将仓库自带的三个扩展夹具打成临时 ZIP，使用同一个 Runtime 调度接口执行，并以新的 Runtime 实例复验安装记录和配置。不会启动 Chrome、修改转发或改变 Chrome 数据。不能把此结果写入真机支持矩阵。
 
-本轮 `adb devices` 未列出设备；以下历史真机操作的多 World、设备侧残留转发、BFCache、OOPIF 和性能均未复跑。
+Phase 1 当时未连接设备；后续官方 USB 多 World 复跑见 [Phase 1.5 取证](evidence/phase15-execution.md)。BFCache、OOPIF 和性能仍未验收。
 
 ## Phase 0.5：Java RFH 和官方 ADB CDP 分开验收
 
@@ -29,7 +39,7 @@ node tests/android-cdp-lab.mjs "$SERIAL"
 node tests/android-cdp-lab.mjs "$SERIAL" --multi-world
 ```
 
-仅在可信独占开发机运行；即使绑定 loopback，临时浏览器级端点在转发期间也不是按应用授权。测试必须创建一次性 OTR context，结束后核查 `adb forward --list` 与 `adb reverse --list`。不要把创建后接管再导航，等同于网页直接打开的第一次导航。证据见 [Java](evidence/phase05-android-java-arm64.json) 与 [Android CDP](evidence/phase05-android-cdp.md)。
+仅在可信独占开发机运行；即使绑定 loopback，临时浏览器级端点在转发期间也不是按应用授权。测试必须创建一次性 OTR context，结束后核查 `adb forward --list` 与 `adb reverse --list`。不要把创建后接管再导航，等同于网页直接打开的第一次导航。证据见 [Java](evidence/phase05-android-java-arm64.json)、[Android CDP 单 World](evidence/phase05-android-cdp.md) 与 [Phase 1.5 多 World](evidence/phase15-execution.md)。
 
 ## Phase 0：原始前置条件
 

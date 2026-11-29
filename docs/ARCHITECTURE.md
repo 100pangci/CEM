@@ -1,5 +1,13 @@
 # 架构：先测宿主能力，再建设运行时
 
+## Phase 1.5：管理面与执行面分离
+
+- `ui/` 是 Compose / Material 3 管理应用；Chrome 进程只创建原生 Android 面板，不装载 Compose UI。SAF 文件或目录内容先转为私有暂存 ZIP，逻辑路径、树深、文件数与字节数均受限，不把 URI 当路径。预览锁定读到的快照；确认后通过原有 `InstallationStore` 原子提交。
+- `ChromeMenu` 在签名、完整版本、ABI 和 Android 环境门控通过后，对已审计的 Chrome Split 菜单列表插入一项，并在当前 Activity 成功插入后接管该项点击。原生列表 API 通知宿主适配器。未知构建仍可使用独立管理 App。
+- `ManagerRepository` 在 CEM 主进程独占扩展注册表和持久化存储。Chrome 端只缓存启用数量、列表元数据与会话状态；不打开第二套注册表、不读写扩展文件和存储。卸载先禁用，再清理分区存储和快照。撤销 `storage` 权限保留已有数据，但改变代际。
+- 管理 IPC 是 `HostProvider.call` 的有限控制协议。Chrome 端用 libxposed 的模块 `ApplicationInfo` 验证 provider 包名、UID 和 APK 来源；服务端以 Binder UID/PID、稳定版包名及当前签名公钥认证 Chrome。一个注册会话以 Binder 回调句柄关联，死亡后清除连接状态，恢复时重新认证与注册。状态变化发受控回调；没有广播或高频轮询。Chrome 面板仅能读取分页列表和以安装代际为前提切换启停。分页携带目录代际摘要，目录变化时拒绝混合快照，客户端最多重读一次，不自动重试写入。
+- 不传输脚本、存储、文档、任意 JS 或 CDP 命令。管理 IPC 连接不是执行通道。部署前须单独建立独立 World、可信 Document/ExecutionContext 映射、受限 RPC，并把命令路由回现有单一所有者。
+
 ## Phase 0.5 的实现边界
 
 - `host/Chrome158Bindings` 封存指定 APK 反射签名；`Chrome158Host` 通过主线程既有代理回调关联 Tab / WebContents / Profile / RFH；`JavaExecutionLab` 仅有内置夹具调用。v0.3 只读回归保留，opt-in Debug 不重复注册两套生命周期 Hook。
@@ -9,7 +17,7 @@
 
 ## Phase 0 保留实现
 
-- `app/`：单一最小 Android 应用包；`META-INF/xposed` 声明现代 libxposed 入口。无 Activity、Compose、Service 或 JNI。当前不接管 Chrome 的功能。
+- Phase 0 的 `app/` 是最小探针 APK，无 Activity、Compose、Service 或 JNI。现代 libxposed 入口仍由 `META-INF/xposed` 声明。
 - `ChromeModule`：处理 API 102 生命周期、进程/包范围和探针。启动时一次性观察 `Instrumentation.callApplicationOnCreate`，先交回原调用，再用 `Application.createContextForSplit("chrome")` 检查 Split 的 ClassLoader，然后解除启动观察。
 - `ChromeHostProbe` / `TabLifecycleProbe`：宿主相关逻辑。v0.3 按审计版本及签名启用 `TabImpl.show`、`WebContentsObserverProxy.titleWasSet` 和主框架导航结束的观察；进程内临时编号用于对照夹具的对象身份，不是运行时 Tab 或文档 ID。最多关联 8 个弱引用，90 秒或 32 条夹具事件后解除观察。
 - `tests/desktop-cdp.mjs`：启动临时桌面 Chrome；用独立的测试 HTML 实际观测首个页面脚本的执行结果。脚本直接读取两个 MV3 fixture 的 JS，不读取 Manifest 来驱动调度，不调用 Android 模块。桌面 CDP 不进入 APK。

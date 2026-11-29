@@ -116,6 +116,15 @@ internal class ExtensionRuntime(
         return revised
     }
 
+    /** Permission edits revoke the old endpoint authority; current documents are not replayed. */
+    @Synchronized
+    fun revokeStorage(id: String): InstalledExtension {
+        check(!closed)
+        val previous = installed.getValue(id)
+        if ("storage" !in previous.grantedPermissions) return previous
+        return replace(registry.setGrantedPermissions(id, previous.grantedPermissions - "storage"))
+    }
+
     @Synchronized
     fun uninstall(id: String) {
         // Revoke first. On cleanup failure the installation stays disabled and removal can be retried.

@@ -185,6 +185,32 @@ class RuntimeFixtureTest {
         }
     }
 
+    @Test
+    fun revokingStorageInvalidatesTheOldEndpointWithoutDeletingData() {
+        newRuntime().use { runtime ->
+            val installed = runtime.installZip(syntheticZip("Storage consent"), setOf("storage"))
+            runtime.setEnabled(installed.id, true)
+            val first = observation()
+            val old = runtime.openDocument(first)!!
+            val endpoint = runtime.phase(old, RunAt.DOCUMENT_IDLE).batches.single().endpoint
+            bind(runtime, endpoint, first)
+            assertEquals(JsonNull, call(runtime, endpoint, World.ISOLATED,
+                """{"method":"storage.local.set","args":[{"value":1}]}""").wire["value"])
+            val revised = runtime.revokeStorage(installed.id)
+            assertTrue(revised.enabled)
+            assertFalse(runtime.isLive(endpoint))
+            assertEquals("INVALID_CONTEXT", call(runtime, endpoint, World.ISOLATED, getRequest).wire.error)
+            val next = first.copy(document = DocumentKey("new"))
+            val fresh = runtime.phase(runtime.openDocument(next)!!, RunAt.DOCUMENT_IDLE).batches.single().endpoint
+            bind(runtime, fresh, next)
+            assertEquals("PERMISSION_DENIED", call(runtime, fresh, World.ISOLATED, getRequest).wire.error)
+        }
+        val installed = InstallationStore(base.resolve("registrations")).list().single()
+        assertTrue(installed.grantedPermissions.isEmpty())
+        assertEquals(JsonPrimitive(1), LocalStorage(base.resolve("data"))
+            .get(dev.cem.runtime.storage.StoragePartition(partition, installed.id))["value"])
+    }
+
     private fun assertFixture(result: JsonObject, expectedVisits: String, storageId: String) {
         val first = result["first"]!!.jsonObject
         assertEquals(JsonPrimitive("ready"), first["a"])

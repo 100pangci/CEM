@@ -1,0 +1,181 @@
+package dev.cem.manager
+
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.content.pm.PackageManager
+import android.database.Cursor
+import android.net.Uri
+import android.os.Binder
+import android.os.Bundle
+import android.os.IBinder
+import android.os.Parcel
+import android.os.RemoteException
+import dev.cem.runtime.install.InstallPaths
+import java.util.concurrent.Semaphore
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** Main-process control plane. No provider URI is queryable, writable or openable. */
+class HostProvider : ContentProvider() {
+    private val repo by lazy { ManagerRepository.get(requireNotNull(context)) }
+    private val sessions by lazy { HostSessions<IBinder>(repo::reportHost) }
+    private val calls = Semaphore(2)
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val catalogLoading = AtomicBoolean()
+
+    override fun onCreate(): Boolean {
+        scope.launch { repo.extensions.collect { sessions.callback()?.notifyExtensionsChanged() } }
+        return true
+    }
+
+    @Suppress("DEPRECATION") // API 28 minimum, plus raw Bundle type checks on this wire.
+    override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
+        val uid = Binder.getCallingUid()
+        val pid = Binder.getCallingPid()
+        val pm = requireNotNull(context).packageManager
+        if (!calls.tryAcquire()) return failure("IPC_BUSY")
+        val identity = Binder.clearCallingIdentity()
+        try {
+            if (!authenticateChrome(pm, uid) || pid <= 0) throw SecurityException("CEM host caller denied")
+            if (arg != null || extras == null || extras.getInt("schema", -1) != HostProtocol.SCHEMA) {
+                return failure("IPC_SCHEMA")
+            }
+            val token = extras.getBinder("token") ?: return failure("IPC_SCHEMA")
+            if (method == HostProtocol.REGISTER) {
+                val info = pm.getPackageInfo(HostProtocol.CHROME, 0)
+                val api = extras.getInt("api", -1)
+                val split = extras.getString("split")
+                val adapter = extras.getString("adapter")
+                val menu = extras.getString("menu")
+                val lastError = extras.getString("error")
+                if (api !in 102..65_535 || split !in SPLIT_CODES || adapter !in ADAPTER_CODES ||
+                    menu !in MENU_CODES || lastError != null && lastError !in ERROR_CODES
+                ) return failure("IPC_STATUS")
+                val status = HostStatus(
+                    api, info.versionName.orEmpty().take(64), info.longVersionCode,
+                    requireNotNull(split), requireNotNull(adapter), requireNotNull(menu), lastError,
+                )
+                if (!sessions.register(uid, pid, token, status, ::linkDeath)) return failure("IPC_SESSION")
+                val enabled = repo.enabledCountIfLoaded()
+                // Initialization is only triggered by the authenticated host or the local UI.
+                if (enabled == null && catalogLoading.compareAndSet(false, true)) {
+                    scope.launch {
+                        try {
+                            repo.refresh()
+                            sessions.callback()?.notifyExtensionsChanged()
+                        } catch (_: Exception) {
+                            // The repository publishes a redacted error; the panel can retry by listing.
+                        } finally {
+                            catalogLoading.set(false)
+                        }
+                    }
+                }
+                return success().apply { putInt("enabled", enabled ?: -1) }
+            }
+            if (!sessions.owns(uid, pid, token)) return failure("IPC_SESSION")
+            return when (method) {
+                HostProtocol.LIST -> {
+                    val offset = extras.getInt("offset", -1)
+                    val expected = extras.getByteArray("catalog")
+                    if (offset !in 0 until ManagerRepository.MAX_INSTALLS || offset % HostProtocol.PAGE_SIZE != 0 ||
+                        (if (offset == 0) expected != null else expected?.size != 32)
+                    ) {
+                        failure("IPC_SCHEMA")
+                    } else runBlocking {
+                        withTimeoutOrNull(CALL_BUDGET_MS) {
+                            repo.refresh()
+                            val extensions = repo.extensions.value
+                            val catalog = extensions.catalogDigest()
+                            if (expected != null && !expected.contentEquals(catalog)) {
+                                return@withTimeoutOrNull failure("IPC_CATALOG_CHANGED")
+                            }
+                            val rows = ArrayList(extensions.drop(offset).take(HostProtocol.PAGE_SIZE).map { row ->
+                                Bundle().apply {
+                                    putString("id", row.id)
+                                    putString("name", row.name)
+                                    putBoolean("enabled", row.enabled)
+                                    putString("revision", row.revision)
+                                    putParcelable("icon", row.icon)
+                                }
+                            })
+                            success().apply {
+                                putParcelableArrayList("rows", rows)
+                                putByteArray("catalog", catalog)
+                                putInt("total", extensions.size)
+                                putInt("enabled", extensions.count { it.enabled })
+                            }
+                        } ?: failure("IPC_TIMEOUT")
+                    }
+                }
+                HostProtocol.ENABLE -> {
+                    val id = extras.getString("id")?.takeIf(InstallPaths::isExtensionId)
+                    val revision = extras.getString("revision")?.takeIf { it.length in 34..52 && REVISION.matches(it) }
+                    val enabled = extras.get("enabled") as? Boolean
+                    if (id == null || revision == null || enabled == null) failure("IPC_SCHEMA")
+                    else runBlocking {
+                        withTimeoutOrNull(CALL_BUDGET_MS) {
+                            repo.setEnabled(id, enabled, revision)
+                            success()
+                        } ?: failure("IPC_TIMEOUT")
+                    }
+                }
+                else -> failure("IPC_METHOD")
+            }
+        } catch (exception: SecurityException) {
+            throw exception
+        } catch (exception: Exception) {
+            return failure(managerErrorCode(exception))
+        } finally {
+            Binder.restoreCallingIdentity(identity)
+            calls.release()
+        }
+    }
+
+    private fun linkDeath(token: IBinder, onDeath: () -> Unit): Boolean = try {
+        if (token is Binder || !token.isBinderAlive) false else {
+            token.linkToDeath({ onDeath() }, 0)
+            token.isBinderAlive
+        }
+    } catch (_: RemoteException) {
+        false
+    }
+
+    private fun IBinder.notifyExtensionsChanged() {
+        val data = Parcel.obtain()
+        try {
+            data.writeInterfaceToken(HostProtocol.CALLBACK_DESCRIPTOR)
+            transact(HostProtocol.CHANGE, data, null, IBinder.FLAG_ONEWAY)
+        } catch (_: RemoteException) {
+            // The Binder death recipient owns state transitions.
+        } catch (_: RuntimeException) {
+            // A stale/failing callback does not block installation or affect owner state.
+        } finally {
+            data.recycle()
+        }
+    }
+
+    override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = unavailable()
+    override fun getType(uri: Uri): String? = null
+    override fun insert(uri: Uri, values: ContentValues?): Uri? = unavailable()
+    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = unavailable()
+    override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = unavailable()
+
+    private fun unavailable(): Nothing = throw UnsupportedOperationException("CEM host provider is call-only")
+    private fun success() = Bundle().apply { putBoolean("ok", true) }
+    private fun failure(code: String) = Bundle().apply { putString("error", code) }
+
+    private companion object {
+        const val CALL_BUDGET_MS = 4_000L
+        val REVISION = Regex("[0-9a-f]{32}:[1-9][0-9]{0,18}")
+        val SPLIT_CODES = setOf("AVAILABLE", "MISSING", "FAILED")
+        val ADAPTER_CODES = setOf("CHROME_158", "UNSUPPORTED", "UNAVAILABLE")
+        val MENU_CODES = setOf("NOT_INSTALLED", "ARMED", "INSERTED", "CLICKED", "UNSUPPORTED", "FAILED", "ID_CONFLICT")
+        val ERROR_CODES = setOf("SPLIT_MISSING", "SPLIT_FAILED", "UNKNOWN_CHROME_BUILD", "MENU_BINDINGS", "MENU_HOOK", "MENU_ID_CONFLICT")
+    }
+}

@@ -1,5 +1,6 @@
 plugins {
     id("com.android.application") version "9.2.0"
+    id("org.jetbrains.kotlin.plugin.compose") version "2.3.21"
 }
 
 val hostLabToken = providers.gradleProperty("cemHostLabToken").orElse("").get()
@@ -11,7 +12,10 @@ android {
     namespace = "dev.cem.probe"
     compileSdk = 36
     buildToolsVersion = "36.0.0"
-    buildFeatures.buildConfig = true
+    buildFeatures {
+        buildConfig = true
+        compose = true
+    }
 
     buildTypes {
         debug { buildConfigField("String", "HOST_LAB_TOKEN", "\"$hostLabToken\"") }
@@ -22,8 +26,8 @@ android {
         applicationId = "dev.cem.probe"
         minSdk = 28
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.5.0"
+        versionCode = 5
+        versionName = "0.6.0"
     }
 
     testOptions.unitTests.all { it.systemProperty("cem.repoRoot", rootProject.projectDir.absolutePath) }
@@ -43,5 +47,16 @@ dependencies {
     compileOnly("io.github.libxposed:api:102.0.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
+
+    val composeBom = platform("androidx.compose:compose-bom:2025.09.01")
+    implementation(composeBom)
+    implementation("androidx.activity:activity-compose:1.13.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.10.0")
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-core")
+
     testImplementation("junit:junit:4.13.2")
 }

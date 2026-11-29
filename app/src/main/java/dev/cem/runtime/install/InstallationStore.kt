@@ -130,9 +130,41 @@ internal class InstallationStore(
         installFiles(files, grantedPermissions, targetId)
     }
 
+    /** Parse a staged ZIP once; the preview and commit refer to exactly the same bytes. */
+    internal class Prepared internal constructor(
+        internal val owner: InstallationStore,
+        internal val files: Map<String, ByteArray>,
+        internal val parsed: InstallSupport.ParsedManifest,
+    ) {
+        val manifest get() = parsed.manifest
+    }
+
+    fun prepareZip(input: InputStream): Prepared {
+        val files = ZipArchiveReader.read(input, limits)
+        val parsed = parsePayload(files)
+        for (raw in parsed.manifest.contentScripts.flatMap { it.js }.distinct()) {
+            val path = InstallPaths.normalizeFilePath(raw, limits)
+            val bytes = files[path] ?: throw InstallException(InstallFailure.NOT_FOUND, "declared content script is missing")
+            if (bytes.size.toLong() > limits.maxTextBytes) {
+                throw InstallException(InstallFailure.LIMIT_EXCEEDED, "content script exceeds the text limit")
+            }
+            InstallSupport.decodeUtf8(bytes, InstallFailure.INVALID_TEXT, "content script")
+        }
+        return Prepared(this, files, parsed)
+    }
+
+    fun installPrepared(prepared: Prepared, grants: Set<String>, updateId: String?): InstalledExtension =
+        synchronized(lock) {
+            require(prepared.owner === this)
+            installFiles(prepared.files, grants, updateId?.let(InstallPaths::requireExtensionId), prepared.parsed)
+        }
+
     /** Returns all readable installations, sorted by extension id. */
-    fun list(): List<InstalledExtension> = synchronized(lock) {
-        val result = mutableListOf<InstalledExtension>()
+    fun list(): List<InstalledExtension> = summarize { it }
+
+    /** Project one revision at a time, so a metadata-only caller need not hold all snapshots. */
+    fun <T> summarize(transform: (InstalledExtension) -> T): List<T> = synchronized(lock) {
+        val result = mutableListOf<Pair<String, T>>()
         val stream = try {
             Files.newDirectoryStream(extensionsDir)
         } catch (exception: IOException) {
@@ -154,11 +186,15 @@ internal class InstallationStore(
                 } catch (_: IOException) {
                     null
                 }
-                if (loaded != null) result += loaded
+                if (loaded != null) result += loaded.id to transform(loaded)
             }
         }
-        result.sortBy { it.id }
-        result
+        result.sortedBy { it.first }.map { it.second }
+    }
+
+    fun get(id: String): InstalledExtension = synchronized(lock) {
+        val extensionId = InstallPaths.requireExtensionId(id)
+        requireLoad(extensionId, extensionDirectory(extensionId))
     }
 
     /**
@@ -167,17 +203,23 @@ internal class InstallationStore(
      * the previous generation.
      */
     fun setEnabled(id: String, enabled: Boolean): InstalledExtension = synchronized(lock) {
-        val extensionId = InstallPaths.requireExtensionId(id)
-        val directory = extensionDirectory(extensionId)
-        val current = requireLoad(extensionId, directory)
-        if (current.enabled == enabled) return@synchronized current
+        val current = get(id)
+        revise(current, enabled, current.grantedPermissions)
+    }
 
+    fun setGrantedPermissions(id: String, grants: Set<String>): InstalledExtension = synchronized(lock) {
+        val current = get(id)
+        revise(current, current.enabled, InstallSupport.validatePermissions(current.manifest.permissions, grants))
+    }
+
+    private fun revise(current: InstalledExtension, enabled: Boolean, grants: Set<String>): InstalledExtension {
+        if (current.enabled == enabled && current.grantedPermissions == grants) return current
         val state = StoredState(
-            extensionId = extensionId,
+            extensionId = current.id,
             installationId = current.identity.installationId,
             generation = incrementGeneration(current.generation),
             enabled = enabled,
-            grantedPermissions = current.grantedPermissions.toSortedSet(),
+            grantedPermissions = grants,
             snapshot = current.snapshotName,
             keyFingerprint = current.keyFingerprint,
         )
@@ -186,15 +228,15 @@ internal class InstallationStore(
             manifest = current.manifest,
             manifestJson = current.manifestJson,
             enabled = enabled,
-            grantedPermissions = current.grantedPermissions,
+            grantedPermissions = grants,
             generation = state.generation,
             snapshotName = current.snapshotName,
             keyFingerprint = current.keyFingerprint,
             files = current.files(),
             limits = limits,
         )
-        writeState(directory, state)
-        return@synchronized updated
+        writeState(extensionDirectory(current.id), state)
+        return updated
     }
 
     /** Removes an installation. The id must currently exist. */
@@ -221,16 +263,20 @@ internal class InstallationStore(
         runCatching { deleteTree(target) }
     }
 
-    private fun installFiles(
-        files: Map<String, ByteArray>,
-        grantedInput: Set<String>,
-        updateId: String?,
-    ): InstalledExtension {
+    private fun parsePayload(files: Map<String, ByteArray>): InstallSupport.ParsedManifest {
         val manifestBytes = files[MANIFEST_FILE] ?: throw InstallException(
             InstallFailure.MISSING_MANIFEST,
             "payload does not contain manifest.json at its root",
         )
-        val parsed = InstallSupport.parseManifest(manifestBytes, limits)
+        return InstallSupport.parseManifest(manifestBytes, limits)
+    }
+
+    private fun installFiles(
+        files: Map<String, ByteArray>,
+        grantedInput: Set<String>,
+        updateId: String?,
+        parsed: InstallSupport.ParsedManifest = parsePayload(files),
+    ): InstalledExtension {
         val keyBytes = InstallSupport.validateKey(parsed.manifest.key, limits)
         val keyFingerprint = InstallSupport.fingerprint(keyBytes)
         val granted = InstallSupport.validatePermissions(

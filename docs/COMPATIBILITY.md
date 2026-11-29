@@ -2,13 +2,23 @@
 
 术语：**通过**须附对应运行环境；**未验证**表示没有对应环境证据；**未实现**表示没有对外实现；**非目标**不做兼容承诺。源码声明不进入“通过”栏。
 
+## Phase 1.5 · Android 管理面与执行能力
+
+| 功能 | 范围 |
+|---|---|
+| 独立管理 App | SAF ZIP / Unpacked 文件夹、严格 MV3 子集、同一快照预览与确认、授权、更新、启停、撤销 `storage`、卸载。来源为未签名本地内容。 |
+| Chrome 菜单/面板 | Play Chrome Stable `158.0.8127.42` / `812704204`、ARM64、Android 17 已通过原生菜单点击、扩展列表、双向启停和 App 跳转。其余构建降级为独立管理。连接及菜单状态以诊断为准。 |
+| 管理 IPC | 需要真实签名与 UID 匹配、libxposed 模块身份和活的 Binder 会话。仅同步元数据、启停和诊断。 |
+| 网页执行、匹配与存储调用 | Android 生产未连接；所有 `run_at` 均未在生产放行。本地状态为启用，不等同执行成功。 |
+| 不支持 | CRX / 商店、MV2、生产 `chrome-extension://`、Popup、后台、无痕 Runtime 及真实 Chrome 扩展 API。 |
+
 ## Phase 1 · 独立测试 Host（不是 Android）
 
 | 能力 | 当前范围 |
 |---|---|
 | 本地 ZIP / Unpacked | 严格 MV3 子集、本地未签名快照、首次导入后显式启用、禁用、更新、卸载、重开注册表；Unpacked 要求私有 staging 和安全目录句柄，否则拒绝并改用 ZIP。没有 CRX 或商店支持。 |
 | Manifest Content Scripts | HTTP(S) `matches` / `exclude_matches`、`all_frames`、JS 文件顺序、ISOLATED；调度区分精确的 `start` / `end` / `idle`，仅在 Host 确认的阶段执行。没有独立证据证明 Android `start`、`end` 或 `idle` 可生产调度。 |
-| 未支持的调度项 | CSS、MAIN、`include_globs` / `exclude_globs`、`match_about_blank`、`match_origin_as_fallback` 和单独的 host permissions：Manifest 明确拒绝，不静默缩减。 |
+| 未支持的调度项 | CSS、MAIN、`include_globs` / `exclude_globs`、`match_about_blank`、`match_origin_as_fallback` 和单独的 host permissions：Manifest 明确拒绝，不静默缩减。Phase 1.5 的 `icons` 只在管理面解码有界 PNG，不对网页提供资源。 |
 | `chrome.runtime` | `id`、`getManifest()`、回调期间 `lastError`；`sendMessage` 无接收方时报错，`onMessage` 仅监听器接口，`connect` 明确报错，无 Port、后台或扩展资源 origin。 |
 | `chrome.storage.local` | `get` / `set` / `remove` / `clear` / `getBytesInUse`、`storage.onChanged`；支持 Promise 和 callback；须授权 `storage`。独立于扩展、稳定 Profile 分区；当前不支持无痕。 |
 

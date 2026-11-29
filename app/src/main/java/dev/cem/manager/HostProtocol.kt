@@ -1,0 +1,59 @@
+package dev.cem.manager
+
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.net.Uri
+import dev.cem.probe.BuildConfig
+import java.security.MessageDigest
+
+internal fun List<ManagedExtension>.catalogDigest(): ByteArray {
+    val digest = MessageDigest.getInstance("SHA-256")
+    forEach { row ->
+        digest.update(row.id.toByteArray(Charsets.US_ASCII))
+        digest.update(row.revision.toByteArray(Charsets.US_ASCII))
+        digest.update(0)
+    }
+    return digest.digest()
+}
+
+internal object HostProtocol {
+    const val AUTHORITY = BuildConfig.APPLICATION_ID + ".host"
+    val uri: Uri get() = Uri.parse("content://$AUTHORITY")
+    const val CHROME = "com.android.chrome"
+    const val SCHEMA = 1
+    const val REGISTER = "register"
+    const val LIST = "list"
+    const val ENABLE = "enable"
+    const val PAGE_SIZE = 8
+    const val CHANGE = 1
+    const val CALLBACK_DESCRIPTOR = "dev.cem.host.ChangeV1"
+    const val INSTALL_ACTION = "dev.cem.action.INSTALL"
+    const val MANAGE_ACTION = "dev.cem.action.MANAGE"
+    const val ACTIVITY = "dev.cem.ui.MainActivity"
+    // SPKI SHA-256 of the single current signer on the audited Play Stable 158 ARM64 set.
+    // Unknown signing keys/rotations are not automatically accepted.
+    const val CHROME_KEY = "2b06490d2d24305c6a90dbf74cc42f50183d207d572f8079e5d92fb2c2a0cda1"
+}
+
+internal data class HostRow(val id: String, val name: String, val enabled: Boolean, val icon: Bitmap?, val revision: String)
+
+internal fun acceptsChromeCaller(uid: Int, chromeUid: Int, packages: List<String>, keys: List<String>): Boolean =
+    uid >= 0 && uid == chromeUid && packages == listOf(HostProtocol.CHROME) && keys == listOf(HostProtocol.CHROME_KEY)
+
+@Suppress("DEPRECATION")
+internal fun authenticateChrome(pm: PackageManager, callerUid: Int): Boolean = try {
+    val packages = pm.getPackagesForUid(callerUid)?.toList().orEmpty()
+    if (packages != listOf(HostProtocol.CHROME)) false else {
+        val info = pm.getPackageInfo(HostProtocol.CHROME, PackageManager.GET_SIGNING_CERTIFICATES)
+        val signerKeys = info.signingInfo?.apkContentsSigners.orEmpty().map { signature ->
+            val cert = java.security.cert.CertificateFactory.getInstance("X.509")
+                .generateCertificate(signature.toByteArray().inputStream())
+            MessageDigest.getInstance("SHA-256").digest(cert.publicKey.encoded).joinToString("") {
+                "%02x".format(it.toInt() and 0xff)
+            }
+        }
+        acceptsChromeCaller(callerUid, info.applicationInfo?.uid ?: -1, packages, signerKeys)
+    }
+} catch (_: Exception) {
+    false
+}

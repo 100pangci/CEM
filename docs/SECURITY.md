@@ -1,10 +1,17 @@
 # 安全模型与边界
 
+## Phase 1.5 管理面
+
+- CEM 是记录、快照、授权和持久化数据的单一所有者，不共享应用私有目录。安装前绑定预览与确认的同一份快照；暂存 ZIP 和不可知的 SAF document ID 不直接变为本地路径。Unpacked 目录通过有界 ZIP 适配，不以 `File` 跟随外部路径。更新需要目标安装和更高版本，未签名内容不能因此认证发布者。
+- 导出的 Provider 没有任意 URI/文件访问，仅支持认证后的固定 Binder 操作。认证基于 Binder UID/PID、PackageManager 的单包身份及审计所得 Play Chrome 当前签名的 SPKI 指纹；不信任请求里的包名、进程名或扩展身份。它信任已签名 Chrome 应用的 UID，**不**把它当作网页身份或可独立证明在跑 LSPosed 的防篡改证明。
+- Chrome 侧核对 libxposed 给出的模块包名、UID 和源 APK；通知回调只接受该 UID，死亡通知只清理旧会话。控制面最多一个 Chrome 会话、两个并发调用、八条摘要/页；面板切换状态前核对安装代际。超时不重放写请求；文件系统调用不可强制回滚，界面应重新读取权威状态。
+- 不上传诊断。用户主动导出仅包含版本/ABI、扩展数量、预定义状态及错误码，不包含网页、扩展标识或内容、站点模式、设备型号、账号、Cookie、外部 URI 或令牌。管理频道不传脚本、网页请求和运行时持久化值，也不会扩大 DevTools 或其他应用的权限。
+
 ## Phase 1 独立 Runtime
 
 - 安装和存储需要调用方提供私有路径与单一运行时所有者。注册表使用有界本地快照与原子替换，不在磁盘解压不可信路径。未签名 ZIP / Unpacked 的 Manifest 公钥只用于派生 ID，不能认证发布者。
 - 只有已启用且由可信 Host 关联到文档的隔离端点能发请求。实际存储命令还需 `storage` 授权；顶层 RPC JSON 不接受任何身份字段。停用和更新即时撤销 Kotlin 端旧租约；卸载先停用再清理存储。物理停止仍在执行的代码需 Host 支持，不等于撤销 RPC。
-- `node:vm` 仅分隔本项目 fixture 的 JS 全局，不是 Node 沙箱；禁止用该测试 Host 执行未知扩展。测试中的 MAIN 负例不是 Android 来源认证的证据。APK 没有新增调试监听、私有调试会话、网页或 IPC 入口。
+- `node:vm` 仅分隔本项目 fixture 的 JS 全局，不是 Node 沙箱；禁止用该测试 Host 执行未知扩展。测试中的 MAIN 负例不是 Android 来源认证的证据。Phase 1 当时的 APK 没有新增调试监听、私有调试会话、网页或 IPC 入口；Phase 1.5 的管理 IPC 不进入 Runtime。
 
 ## Phase 0.5 实验新增边界
 
@@ -14,7 +21,7 @@
 
 ## 常规 APK / Phase 0 探针的边界
 
-- `dev.cem.probe` 是开发探针，不是扩展运行时。无导出组件、网络权限、调试服务器、网页桥、脚本执行或扩展安装功能。Debug 签名不能作为正式发布签名。
+- 历史 Phase 0 的 `dev.cem.probe` 是开发探针，无导出组件、网络权限、调试服务器、网页桥、脚本执行或扩展安装功能。Phase 1.5 沿用包名，新增上文所述管理组件；Debug 签名不能作为正式发布签名。
 - 由设备所有者显式启用作用域 `com.android.chrome`。模块还要求首个包和进程名都精确匹配 Stable 主进程；不会在系统服务、其他 Chrome 渠道或 renderer 中执行探针逻辑。作用域不是包签名认证：只在确认 Play 安装来源的隔离测试设备启用；不要把包名用作未来特权判据。
 - 类查找用 `Class.forName(name, false, loader)`，不初始化或调用候选 Chrome 类，不扫描私有成员。v0.2 只在 Chrome 主进程对 Android 公开的 Application 启动回调注册一次性观察，保持原调用和异常行为，用同一个应用的公开 Split Context 查询已有 `chrome` Split；不扩展作用域，不保留 Application 或 Split Context。找不到源码名称时记录 `not_visible`，不尝试混淆映射。日志不记录页面 URL、账号、Cookie、网页内容或私有路径。
 - v0.3 的 Tab 探针只对本次审计的版本/签名和 64 位 Stable 主进程开放，不取无痕页对象。普通页标题仅在内存内与固定测试值比较；输出只含测试枚举和进程临时编号，不持久化 Chrome 对象、标题、URL 或导航参数。计时器和事件上限都会撤掉观察。固定标题只是测量过滤条件，不是授权机制。真机夹具的 HTTP 只绑定电脑 loopback，用单个 ADB reverse 到手机 loopback，结束撤销。

@@ -87,6 +87,16 @@ class ManifestParserTest {
     }
 
     @Test
+    fun iconsAreBoundedLocalManifestResources() {
+        val prefix = """{"manifest_version":3,"name":"Icon fixture","version":"1","icons": """
+        assertEquals(mapOf(16 to "icons/16.png", 48 to "icons/48.png"),
+            accepted(prefix + """{"16":"icons/16.png","48":"icons/48.png"}}""").icons)
+        assertHas(rejected(prefix + """{"016":"icon.png"}}"""), "$.icons", ManifestIssueCode.INVALID_VALUE)
+        assertHas(rejected(prefix + """{"32":"../outside.png"}}"""), "$.icons.32", ManifestIssueCode.INVALID_RESOURCE_PATH)
+        assertHas(rejected(prefix + """{"32":"https://example.test/icon.png"}}"""), "$.icons.32", ManifestIssueCode.INVALID_RESOURCE_PATH)
+    }
+
+    @Test
     fun acceptsAllSupportedRunAtValues() {
         for (runAt in listOf("document_start", "document_end", "document_idle")) {
             val manifest = accepted(

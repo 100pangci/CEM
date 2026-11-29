@@ -1,5 +1,9 @@
 # 可行性与实测
 
+## Phase 1.5：管理面不依赖生产执行通道
+
+菜单、SAF 安装和管理 IPC 不授予任何 Chrome 执行能力。固定 Java World 4 不能用于多个扩展的特权执行；官方 ADB CDP 已在一个 Android 17 ARM64 构建上验证双 World、两边 binding、MAIN 负例及刷新/导航后的旧上下文失效；这只建立实验条件下的基础结论，不证明 APK 内部授权通道。候选路线和复跑结果见 [Phase 1.5 执行取证](evidence/phase15-execution.md)。目前生产 `HostCapabilities` 为空，不启用任何注入时机。
+
 ## Phase 1：Runtime 与 Android 分开验收
 
 本地 Runtime 可在独立测试 Host 验证安装、调度、权限及存储，不等待 Android Transport。当前没有 APK 内授权 Transport、可信 Android 文档身份、真实 JS↔Kotlin 权限通道或生产注入时机；生产 `HostCapabilities` 仍为空。本轮 `adb devices` 无设备，未复跑多 World 或清理旧设备端转发，也未采集性能数据。[本轮证据](evidence/phase1-runtime.md)不替代以下实验记录。

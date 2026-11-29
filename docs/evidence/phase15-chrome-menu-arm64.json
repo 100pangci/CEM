@@ -1,0 +1,109 @@
+{
+  "schema": 1,
+  "captured": "2026-11-29",
+  "target": {
+    "package": "com.android.chrome",
+    "versionName": "158.0.8127.42",
+    "versionCode": 812704204,
+    "baseSha256": "da1882b276deb01e1789fcd136e4c1eaf3cf7e355974989e892cee66103b3f3a",
+    "chromiumTag": "158.0.8127.42",
+    "installedSet": "base + chrome + config.en + config.ja + config.zh + on_demand"
+  },
+  "anchors": {
+    "activityClass": "org.chromium.chrome.browser.ChromeTabbedActivity",
+    "tabClass": "org.chromium.chrome.browser.tab.Tab",
+    "tabProviderClass": "org.chromium.chrome.browser.ActivityTabProvider",
+    "propertyModelClass": "org.chromium.ui.modelutil.PropertyModel",
+    "helperClass": "wx0",
+    "keySetClass": "sx0",
+    "listItemClass": "zxf",
+    "themeClass": "tx0",
+    "delegateBaseClass": "jy0",
+    "delegateTabbedClass": "gbs",
+    "modelListClass": "ayf",
+    "modelListBaseClass": "qbf",
+    "buildBaseReturnClass": "yul",
+    "createDelegateMethod": {
+      "name": "i2",
+      "descriptor": "()Ljy0;"
+    },
+    "menuActionMethod": {
+      "name": "S2",
+      "descriptor": "(IZLandroid/os/Bundle;Logh;)Z"
+    },
+    "buildListMethod": {
+      "name": "f",
+      "descriptor": "()Layf;"
+    },
+    "buildBaseMethod": {
+      "name": "a",
+      "descriptor": "(Ltx0;IZ)Lyul;"
+    },
+    "buildModelMethod": {
+      "name": "a",
+      "descriptor": "()Lorg/chromium/ui/modelutil/PropertyModel;"
+    },
+    "createStandardItemMethod": {
+      "name": "n",
+      "descriptor": "(Lorg/chromium/ui/modelutil/PropertyModel;Z)Lzxf;"
+    },
+    "setObjectMethod": {
+      "name": "s",
+      "descriptor": "(Lfvl;Ljava/lang/Object;)V"
+    },
+    "tabSupplierMethod": {
+      "name": "f",
+      "descriptor": "()Lorg/chromium/chrome/browser/tab/Tab;"
+    },
+    "modelListMethods": {
+      "size": "size()I",
+      "get": "get(I)Ljava/lang/Object;",
+      "add": "add(ILjava/lang/Object;)V"
+    },
+    "delegateFields": {
+      "context": "a:Landroid/content/Context;",
+      "tabProvider": "c:Lorg/chromium/chrome/browser/ActivityTabProvider;",
+      "theme": "q:Ltx0;"
+    },
+    "listItemFields": {
+      "type": "a:I",
+      "model": "b:Lorg/chromium/ui/modelutil/PropertyModel;"
+    },
+    "propertyModelFields": {
+      "data": "b:Ljava/util/Map;"
+    },
+    "keyFields": {
+      "menuItemId": "a:Ldvl;",
+      "title": "b:Lfvl;",
+      "icon": "l:Lfvl;"
+    }
+  },
+  "behavior": {
+    "insertionIndex": 0,
+    "insertionPosition": "top of the native app-menu list, above the toolbar row on the tested layout; existing items keep their relative order",
+    "listApi": "ListModelBase native size/get/add(int,Object); add notifies the adapter",
+    "title": {
+      "zh": "扩展程序",
+      "en": "Extensions",
+      "countSuffix": "only when the cached enabled count is 1..9999"
+    },
+    "icon": "locally drawn 24dp puzzle Drawable; Chrome Android 158 has no audited extension icon resource; menu tint is honored",
+    "clickGating": "per-Activity inserted marker; an app-menu action is consumed only when that Activity's latest menu build actually received CEM's item; id conflicts and skipped menus fall through to Chrome",
+    "incognitoAndEmptyMenus": "no insertion and no click consumption"
+  },
+  "verification": {
+    "method": "static dexdump of the locally extracted installed APK set, cross-checked against Chromium source at the same tag; real-device checks on an ARM64 test device",
+    "menuInsertion": "ARMED then INSERTED on the target ARM64 device; a single entry was visible in com.android.chrome:id/app_menu_list without scrolling, including on reopen",
+    "menuClick": "CLICKED opened the platform panel; the installed fixture, enable state, manager route and SAF picker were verified on the final APK",
+    "finalIconTitlePosition": "Chinese dark theme and English light theme showed the themed puzzle icon, localized title and enabled count at the top of the native menu. Landscape retained a single English entry that opened the panel.",
+    "status": "real-device-verified"
+  },
+  "limitations": [
+    "Only ChromeTabbedActivity and its audited delegate are in scope; Custom Tabs are not adapted.",
+    "Overview and tablet empty menus can build a model list without an activity tab; no item is added there.",
+    "Incognito tabs do not receive the item because the runtime does not support incognito documents.",
+    "The menu item only opens the manager panel; it does not grant extension capabilities, alter DevTools authentication, weaken CSP/CORS, or execute page JavaScript.",
+    "Obfuscated names are pinned to this exact signed build; any Chrome update must be re-audited and the adapter stays inert by default.",
+    "The icon is drawn locally because the audited Chrome Android APK set does not contain an extension/puzzle drawable; it is not a copied Chrome resource."
+  ]
+}

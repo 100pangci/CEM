@@ -6,7 +6,13 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Process
 import android.util.Log
+import dev.cem.host.Chrome158Bindings
 import dev.cem.host.Chrome158Host
+import dev.cem.manager.ChromeExtensionPanel
+import dev.cem.manager.ChromeManagerClient
+import dev.cem.manager.HostStatus
+import dev.cem.manager.authenticateChrome
+import dev.cem.menu.ChromeMenu
 import io.github.libxposed.api.XposedInterface.ExceptionMode
 import io.github.libxposed.api.XposedInterface.HookHandle
 import io.github.libxposed.api.XposedModule
@@ -15,7 +21,7 @@ import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-/** Phase 0: compares class visibility in the package and feature split loaders. */
+/** Chrome Stable process entry: management integration plus guarded historical probes. */
 class ChromeModule : XposedModule() {
     @Volatile
     private var isStableBrowser = false
@@ -74,14 +80,17 @@ class ChromeModule : XposedModule() {
         val splitName = "chrome"
         if (app.applicationInfo.splitNames?.contains(splitName) != true) {
             record("split_probe", "split=$splitName;result=not_installed")
+            diagnostic("manager_setup") { connectManager(app, null, "MISSING") }
             return
         }
         val loader = try {
             app.createContextForSplit(splitName).classLoader
         } catch (_: PackageManager.NameNotFoundException) {
             record("split_probe", "split=$splitName;result=not_found")
+            diagnostic("manager_setup") { connectManager(app, null, "FAILED") }
             return
         }
+        diagnostic("manager_setup") { connectManager(app, loader, "AVAILABLE") }
         record("split_probe", "split=$splitName;result=available")
         observe("chrome_split", loader)
         if (BuildConfig.HOST_LAB_TOKEN.isNotEmpty()) {
@@ -93,6 +102,32 @@ class ChromeModule : XposedModule() {
             }
         } else {
             diagnostic("tab_lifecycle_setup") { TabLifecycleProbe.observe(app, this, loader, ::record) }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun connectManager(app: Application, loader: ClassLoader?, split: String) {
+        if (!authenticateChrome(app.packageManager, Process.myUid())) return
+        val info = app.packageManager.getPackageInfo(ProbeScope.STABLE, 0)
+        val supported = loader != null && Chrome158Bindings.supports(app)
+        val initialStatus = HostStatus(
+            apiVersion, info.versionName.orEmpty(), info.longVersionCode, split,
+            when { supported -> "CHROME_158"; loader == null -> "UNAVAILABLE"; else -> "UNSUPPORTED" },
+            if (supported) "NOT_INSTALLED" else "UNSUPPORTED",
+            when {
+                split == "MISSING" -> "SPLIT_MISSING"
+                split == "FAILED" -> "SPLIT_FAILED"
+                !supported -> "UNKNOWN_CHROME_BUILD"
+                else -> null
+            },
+        )
+        val client = ChromeManagerClient(app, moduleApplicationInfo, initialStatus)
+        client.start()
+        if (loader != null && supported) {
+            ChromeMenu.install(app, this, loader, { ChromeExtensionPanel.show(it, client) }, { client.enabledCount }) { state, error ->
+                record("menu_adapter", "state=${state.wireName};error=${error?.managerCode ?: "none"}")
+                client.report { it.copy(menu = state.wireName, lastError = error?.managerCode) }
+            }
         }
     }
 
