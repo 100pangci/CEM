@@ -1,0 +1,14 @@
+<!doctype html><meta charset="utf-8">
+<script>
+  // The first page script: a world registered later cannot retroactively pass this check.
+  document.dispatchEvent(new Event('cem:first-script'));
+  window.__cemFirst = Object.freeze({
+    a: document.documentElement.getAttribute('data-cem-a'),
+    b: document.documentElement.getAttribute('data-cem-b'),
+    aVisible: typeof window.cemOnlyA !== 'undefined',
+    bVisible: typeof window.cemOnlyB !== 'undefined',
+    bindingVisible: typeof window.cemFixtureBinding !== 'undefined',
+    documentId: crypto.randomUUID(),
+  });
+</script>
+<title>CEM fixture</title>

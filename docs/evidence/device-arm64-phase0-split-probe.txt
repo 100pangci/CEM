@@ -1,0 +1,14 @@
+Android 17 / arm64-v8a / Chrome 158.0.8127.42 / probe 0.2.0 / cold start
+phase=0;event=module_loaded;probe=split_v2;api=102;sdk=37;is64Bit=true
+phase=0;event=package_ready;scope=stable_browser
+phase=0;event=class_check;loader=package_ready;candidate=web_contents;result=not_visible
+phase=0;event=class_check;loader=package_ready;candidate=render_frame_host;result=not_visible
+phase=0;event=class_check;loader=package_ready;candidate=tab;result=not_visible
+phase=0;event=class_check;loader=package_ready;candidate=profile;result=not_visible
+phase=0;event=startup_hook;result=armed
+phase=0;event=split_probe;split=chrome;result=available
+phase=0;event=class_check;loader=chrome_split;candidate=web_contents;result=linkable
+phase=0;event=class_check;loader=chrome_split;candidate=render_frame_host;result=linkable
+phase=0;event=class_check;loader=chrome_split;candidate=tab;result=linkable
+phase=0;event=class_check;loader=chrome_split;candidate=profile;result=linkable
+phase=0;event=startup_hook;result=removed

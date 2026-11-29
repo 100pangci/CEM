@@ -1,0 +1,8 @@
+Android 17 / arm64-v8a / Chrome 158.0.8127.42 / logcat tag LSPosedFramework
+Process logs matching full sequence: 2
+phase=0;event=module_loaded;api=102;sdk=37;is64Bit=true
+phase=0;event=package_ready;scope=stable_browser
+phase=0;event=class_check;candidate=web_contents;result=not_visible
+phase=0;event=class_check;candidate=render_frame_host;result=not_visible
+phase=0;event=class_check;candidate=tab;result=not_visible
+phase=0;event=class_check;candidate=profile;result=not_visible

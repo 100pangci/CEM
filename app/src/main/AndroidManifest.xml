@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application
+        android:allowBackup="false"
+        android:label="CEM Phase 0 Probe"
+        android:supportsRtl="true" />
+</manifest>

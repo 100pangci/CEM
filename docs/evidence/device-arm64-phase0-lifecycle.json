@@ -1,0 +1,47 @@
+{
+  "requests": {
+    "a": 2,
+    "b": 1
+  },
+  "reload_reused_tab_and_contents": true,
+  "distinct_tab_instances": true,
+  "switched_back_to_a": true,
+  "primary_frame_navigation_finished_for_a": 1,
+  "events": [
+    {
+      "kind": "fixture_document",
+      "fixture": "a",
+      "stage": "initial",
+      "tab": 1,
+      "contents": 2
+    },
+    {
+      "kind": "navigation_finished",
+      "fixture": "a",
+      "stage": "initial",
+      "tab": 1,
+      "contents": 2
+    },
+    {
+      "kind": "fixture_document",
+      "fixture": "a",
+      "stage": "reload",
+      "tab": 1,
+      "contents": 2
+    },
+    {
+      "kind": "fixture_document",
+      "fixture": "b",
+      "stage": "initial",
+      "tab": 3,
+      "contents": 4
+    },
+    {
+      "kind": "tab_shown",
+      "fixture": "a",
+      "stage": "reload",
+      "tab": 1,
+      "contents": 2
+    }
+  ]
+}

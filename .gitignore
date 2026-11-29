@@ -1,0 +1,38 @@
+# Local IDE, SDK and build state
+.gradle/
+.kotlin/
+.idea/
+.vscode/
+.claude/
+.cxx/
+build/
+captures/
+__pycache__/
+*.iml
+local.properties
+.DS_Store
+Thumbs.db
+
+# Device captures, raw reports and local packages
+/artifacts/
+*.apk
+*.apks
+*.xapk
+*.aab
+*.idsig
+*.log
+
+# Local credentials and Android signing material
+.env
+.env.*
+!.env.example
+credentials.json
+secrets.properties
+key.properties
+keystore.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key

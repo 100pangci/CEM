@@ -1,0 +1,25 @@
+# 里程碑与退出条件
+
+## Phase 0：当前交付
+
+1. 建立可复现的源码证据、构建身份和实际 APK/Split 证据之间的边界；保留失败记录。
+2. 交付只读 LSPosed 探针、离线 APK 审计、独立桌面 CDP 夹具，先量出宿主能力。交付不声称安装或运行扩展。
+3. 已采集并验证 Play Stable `158.0.8127.42` ARM64 的 base 和已安装的 5 个 Split。已在 ARM64 真机确认 API 102 回调、隔离 Split 加载器，并用本地 A/B 夹具验证 Tab/WebContents 实例获取、刷新和标签回切。下一步验证每个导航的文档身份边界、销毁和重建，再单独验证注入时机；仍需按 [真机操作手册](DEVICE_TEST.md) 比对 Chrome 功能基线。
+
+退出条件：能对一个具体的 Play Stable 构建同时给出来源、版本、签名、Split、架构和首次运行探针证据。若拿不到设备或 APK，此里程碑保留为未完成，不能凭桌面替代。
+
+## Phase 1：最小运行时（未开始）
+
+先过宿主能力门槛：稳定标识 Browser/Tab/文档/frame/Profile；早于首脚本的注册时机；隔离世界；经宿主认证的有限双向消息。破坏任何安全条件即暂停，不以普通脚本注入替代。
+
+- 两个未修改 MV3 本地扩展，从解析 Manifest 到 `document_start` 实际调度；实现 `runtime` 的明确子集与 `storage.local` 的扩展/Profile 分区。用夹具页面同步读到的先后顺序验证，不只看日志。
+- 页面刷新、标签切换、新标签、同源 iframe、跨站 OOPIF、renderer 重建和 Chrome 重启重复测试。对已提交、回退缓存恢复、预渲染、销毁分别定义语义，不复用过期身份。
+- 扩展间互不可见，主世界无法冒用特权接口；从未启用时的 Chrome 行为、同步、无痕下载等基线对比。真机性能至少量首屏延迟、RAM、CPU、后台耗电，不用桌面 timing 推断。
+
+## 之后：逐批扩展，不伪造成功
+
+- 安装与签名：研究 CRX2，优先验证 CRX3、扩展 ID、更新、卸载、Manifest MV2/V3 与权限差异。Chrome Web Store 流程在接口与服务政策明确后研究。
+- 能力拆分：CSS 与三个注入时机、`tabs`、`scripting`、`action`、`i18n`、`permissions`、`extension`；再做资源 origin/CSP、扩展页面、Background/Event Page 和 MV3 worker 事件唤醒。一项能力未通过就不发布为已支持。
+- 扩展到 alarms、contextMenus、cookies、webNavigation、commands、downloads、notifications、webRequest、DNR。必须先证实 Android 宿主有正确的网络请求归属和权限钩点；CDP Fetch 不直接等价。
+- 真实版本测试：Stylus、Dark Reader 起步，之后 Violentmonkey、Tampermonkey、沉浸式翻译、uBlock Origin Lite、uBlock Origin。逐项固定版本、Manifest、依赖 API、请求范围、实测结果。敏感扩展在安全负例和权限审计完成前不试。
+- 版本策略：按 Chrome 渠道/完整版本、证书与 ABI 建验证矩阵；每次 Stable 升级先跑 Canary 级探针和隔离验收，失败时默认安全停用。CI 构建/静态检查/单元测试，真机另设显式发布门槛。

@@ -1,0 +1,87 @@
+# Play Stable ARM64 取证与真机验收
+
+## 前置条件
+
+- 独立 ARM64 Android 测试机，USB ADB 已获授权；Google Play 安装或更新正式 `com.android.chrome`。不修改、不重签、不清除 Chrome 数据。测试不需要主账号。
+- 模块需要提供 **现代 Xposed API ≥102** 的已安装框架；仅能使用传统接口或早期 API 的 LSPosed 不兼容。先在管理器确认框架及模块支持的实际 API，不按项目名称、Magisk 版本或 APK 能安装推断。
+- 按 [README](../README.md) 构建 v0.3 探针 `app/build/outputs/apk/debug/app-debug.apk`。它不是 Chrome APK；不要从不明镜像站下载或安装 Chrome。历史 v0.2 产物不随仓库分发。
+
+## 记录环境及采集完整 APK 集合
+
+在 Git Bash / POSIX Shell 中把 `<SERIAL>` 换成 `adb devices -l` 的指定设备序号。提取目录必须新建且为空；产物仅留本地。SDK 的 `apksigner` 和 `aapt` 用于只读分析。
+
+```sh
+adb devices -l
+SERIAL='<SERIAL>'
+adb -s "$SERIAL" shell getprop ro.product.cpu.abilist
+adb -s "$SERIAL" shell getprop ro.build.version.sdk
+adb -s "$SERIAL" shell pm list packages -i com.android.chrome
+adb -s "$SERIAL" shell pm path com.android.chrome
+adb -s "$SERIAL" shell pm list packages trichrome
+adb -s "$SERIAL" shell dumpsys package com.android.chrome
+```
+
+`pm list packages -i` 中 `com.android.vending` 是来源线索，不是加密证明；`dumpsys` 供本地核对 `versionName`、`longVersionCode`、`primaryCpuAbi`、`splitNames` 和静态共享库依赖。根据 `dumpsys` 的 `usesStaticLibraries` 与 `usesLibraryFiles` 确认库包；不要仅凭包名称前缀、ABI 或 versionName 猜测配对。APK 应包含 base 和设备安装的全部 split，不可混合不同设备或不同次更新。
+
+```sh
+out=$(mktemp -d)
+(
+  set -o pipefail
+  for package in com.android.chrome com.google.android.trichromelibrary; do
+    mkdir "$out/$package" || exit 1
+    if command -v cygpath >/dev/null 2>&1; then
+      local_dir=$(cygpath -am "$out/$package") || exit 1
+    else
+      local_dir="$out/$package"
+    fi
+    adb -s "$SERIAL" shell pm path "$package" | tr -d '\r' |
+      while IFS= read -r entry; do
+        case "$entry" in
+          package:/*/*.apk)
+            remote=${entry#package:}
+            MSYS2_ARG_CONV_EXCL='*' adb -s "$SERIAL" pull "$remote" "$local_dir/${remote##*/}" || exit 1
+            ;;
+        esac
+      done || exit 1
+  done
+) && printf '%s\n' "$out"
+```
+
+`pm path` 可能不列出静态库 APK，即使 Chrome 确实依赖它。若库目录为空或 Chrome 声明了其他库名，按 `dumpsys package com.android.chrome` 的 `usesLibraryFiles` 中列出的实际 APK 路径，逐个 `adb -s "$SERIAL" pull` 到独立的库目录；在 Git Bash 保留 `MSYS2_ARG_CONV_EXCL='*'` 并用 `cygpath -am` 转换本机路径。核对库 Manifest 的名称、版本及实际证书能满足 Chrome 的 `uses-static-library`。采集前后再次比较 `pm path` 和版本；若发生更新则重新采集，不使用混合证据。
+
+用 Python 3.11+ 执行离线审计。设置 `ANDROID_HOME` 指向自己的 SDK；在 Windows Git Bash 中可使用带盘符和正斜杠的路径。使用新的报告文件路径：
+
+```sh
+sdk_tools="${ANDROID_HOME:?请先设置 ANDROID_HOME}/build-tools/36.0.0"
+python -I tools/apk_audit.py --build-tools "$sdk_tools" \
+  --out artifacts/play-arm64-static.json \
+  '<采集目录>/com.android.chrome/*.apk' \
+  '<采集目录>/com.google.android.trichromelibrary/*.apk'
+```
+
+第二个模式仅在已采集对应库时加入，替换成实际目录。工具按每份 APK 分开校验签名、汇报 DEX 类/方法定义与仅字符串线索、枚举 native 条目并解析 ARM64 ELF；`--trusted-fingerprint` 只接受独立可信的已知指纹，未提供时不会自动认证 Play 来源。审计 JSON 可能含本机路径，分享前清洗。对照证据时以指定包、版本、ABI、`uses-static-library`、实际库证书和设备期望 split 集为准。
+
+## 探针安装与回归
+
+1. **基线**：先打开未经修改的 Chrome，浏览测试网页，确认正常加载、刷新、切换、关闭/重开标签以及正常设置；若需确认同步，用隔离测试账号并在启用前后一致操作。记录应用版本和可复现步骤。
+2. **安装**：`adb -s "$SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk`。Android 应返回 `Success`；它没有启动图标。按包名 `dev.cem.probe`（APK 标签 `CEM Phase 0 Probe`）找到并启用模块，确认管理器显示的静态作用域只包含 `com.android.chrome`，按管理器要求冷启动 Chrome。测试前记录设备时间，不需要清空系统日志。
+3. **取日志**：`adb -s "$SERIAL" logcat -d -v threadtime -s CEMProbe:I LSPosedFramework:I`，筛选 `phase=0;event=`。本轮框架用 `LSPosedFramework` 作 Android tag，把 `CEMProbe` 写在消息正文；只看 `CEMProbe:I` 会漏报。若两者均未输出，再用框架管理器的模块日志搜索。导出时只保留本模块的事件和必需版本行，删除设备、进程及会话标识。
+4. **验收**：在同一个 Chrome 主进程确认 `module_loaded;probe=lifecycle_v3`（历史 v0.2 为 `split_v2`）、`package_ready`、四条 `loader=package_ready`、`startup_hook;result=armed`、`split_probe;split=chrome;result=available`、四条 `loader=chrome_split` 和 `startup_hook;result=removed`。在 `158.0.8127.42` 实测回调加载器四项为 `not_visible`、Split 四项为 `linkable`；`not_visible` 仅表示在当前加载器不可见。`probe_stopped`、缺失、重启循环或 Chrome 功能回归均记录为未通过。无任何 `runtime` / `storage` 或 JS 注入成功的预期输出。
+5. **停用与比对**：停用模块，再次冷启动 Chrome，确认没有新增 `CEMProbe` 事件，Chrome 原有行为仍正常。无需清除 Chrome 数据；需要时仅卸载 `dev.cem.probe`。
+
+## v0.3 真机页面生命周期夹具
+
+安装并启用 v0.3 探针后，用已审计的 Chrome `158.0.8127.42` ARM64 **解锁手机并保持屏幕亮着**。以下命令会冷启动 Chrome，使用两个本地测试标签页；先保存正在编辑的网页内容。测试结束后可以手动关闭夹具页。
+
+```sh
+python -I tests/android-lifecycle-lab.py "$SERIAL" --restart --switch
+```
+
+- 脚本通过一个临时 ADB reverse 提供本地 A/B 页面。A 自动刷新一次，然后打开 B；`--switch` 额外尝试标准上一标签页键盘快捷键。退出时撤销自己的转发。
+- 同一主进程须有 `probe=lifecycle_v3`（取代 `split_v2`）及 `event=lifecycle_probe;result=armed`。通过不能只看 `armed`：还要在 JSON 中验证 A/A 刷新共用 Tab 和 WebContents、B 的 Tab 不同、主框架导航结束事件匹配，以及 `switched_back_to_a` 的独立结果。
+- 锁屏会使页面测试无法可靠执行。不要把 HTTP 超时、没收到 `fixture_document` 或快捷键未切换当作通过；也不由 `navigation_finished` 推断成功提交或 `document_start`。
+- [解锁后通过的 ARM64 真机复测 JSON](evidence/device-arm64-phase0-lifecycle.json)：A 收到两次请求、B 收到一次；A 刷新和回切时复用对象对，B 使用另一组对象；A 关联到一条主框架导航结束回调。首次锁屏时等待 A 请求超时，未通过。
+
+## Phase 1 的后续用例（当前 APK 不运行）
+
+用 `tests/fixtures/extension-{a,b}` 原始 Manifest 和各自脚本执行加载测试；首脚本断言参照 `tests/fixtures/first.html`，不能以日志替代。运行顶层、同源 iframe、OOPIF、直接窗口创建、刷新、前后台切换、renderer 崩溃恢复、Chrome 重启、权限撤销和无痕测试。首脚本须同时见到 A/B 就绪但看不到隔离变量或特权绑定；攻击负例还应测试跨扩展、跨上下文和旧文档身份重放。

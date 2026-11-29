@@ -1,0 +1,7 @@
+Play Chrome 158.0.8127.42 ARM64 / lifecycle probe 0.3.0
+phase=0;event=module_loaded;probe=lifecycle_v3;api=102;sdk=37;is64Bit=true
+phase=0;event=startup_hook;result=armed
+phase=0;event=lifecycle_probe;result=armed
+phase=0;event=startup_hook;result=removed
+phase=0;event=lifecycle_probe;result=removed;reason=timeout
+HTTP fixture run: timed out waiting for A; device locked. No fixture lifecycle results asserted.
