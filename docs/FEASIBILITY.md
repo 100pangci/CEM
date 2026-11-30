@@ -4,6 +4,10 @@
 
 目标 APK 的 native 导出仍不足以安全连接 Extensions Core；独立 ID 切片不触及 Chrome ABI。同进程调试连接即使成功也只说明既有服务接受可信本地实验，不能取代可信文档、隔离 World 和真实 RPC。商店分发及签名与宿主可分别测试；可下载并通过验签的包仍可能因 Manifest 能力不支持而被拒绝。
 
+## Phase 2.5：传输层推进，不放行生产执行
+
+APK 内现有 LocalSocket transport 已校验 peer UID/PID，并把 4 秒读取超时限制在 WebSocket upgrade；upgrade 后允许空闲。传输仍由 Debug 固定夹具显式调用，且没有建立普通 WebContents 到 CDP Target 的可信关联。此前本地构建与测试通过；本轮后续的目标设备操作中，旧 `dev.cem.probe` 已按用户授权卸载，但新 Debug APK 安装被自动审批拦截，且原 ADB 序列号随后不可用，因此未复验设备长连接、正常 DevTools 并存或 Chrome 重启恢复。身份与 ABI 证据见[依赖地图](evidence/phase25-thorium-map.md)、[身份审计](evidence/phase25-identity-audit.md)和[本轮验证](evidence/phase25-backend.md)。
+
 ## Phase 1.5：管理面不依赖生产执行通道
 
 菜单、SAF 安装和管理 IPC 不授予任何 Chrome 执行能力。固定 Java World 4 不能用于多个扩展的特权执行；官方 ADB CDP 已在一个 Android 17 ARM64 构建上验证双 World、两边 binding、MAIN 负例及刷新/导航后的旧上下文失效；这只建立实验条件下的基础结论，不证明 APK 内部授权通道。候选路线和复跑结果见 [Phase 1.5 执行取证](evidence/phase15-execution.md)。目前生产 `HostCapabilities` 为空，不启用任何注入时机。

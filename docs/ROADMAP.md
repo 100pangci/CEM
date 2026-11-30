@@ -3,7 +3,7 @@
 ## Phase 2：分阶段验收
 
 - **2A**：优先复用锁定的 Chromium ID 切片，CRX3 签名逻辑与底层密码库分开。待完成独立 CRX 官方验证器本体、正式 schema/JS binding 生成及 Chromium GN 依赖树构建验证。
-- **2B**：仅调试构建提供同进程固定隔离夹具。生产须先取得可信的 Tab/Profile/Frame/Document/World 映射和受限往返 RPC，然后接入单一安装库与 Runtime。未知构建仍保持禁用。
+- **2B**：同进程 CDP 固定夹具已在真机通过；传输现将 4 秒读取超时限制在 WebSocket upgrade，随后保持合法空闲，断开不重放，显式新建连接才可恢复。仍只由 Debug 夹具调用。生产须先建立可信的 Tab/Profile/Frame/Document/ExecutionContext 映射和受限 RPC，再接入单一安装库与 Runtime；当前不能用 URL、标题或数字 ID 关联普通标签。未知构建仍保持禁用。Thorium M158 补丁依赖地图见 [Phase 2.5 证据](evidence/phase25-thorium-map.md)。
 - **2C**：Chrome 原生菜单支持从当前官方详情页预填 ID，在 Chrome 内获取、预览和确认；仓库与独立 App 的预览和更新共用。真机已通过公开小样本的官方下载、签名预览及隔离 Runtime 提交；两款目标扩展尚未通过安装预览。大包下一步需要有界的磁盘后备快照以减少解包和重读的内存开销，而不是直接提高内存上限。自动检查、维护策略和商店网页自己的安装按钮仍未实现。
 - **2D**：真实扩展运行、资源 origin、Popup、Options、MV3 Worker 和消息生命周期仍未实现。AdGuard 放行需要真实浏览器请求归属及 DNR；Tampermonkey 放行需要真实 Worker 和按站点授权的 `userScripts`。不以下载、管理启用或 Debug 脚本替代闭环。
 

@@ -20,8 +20,14 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
 
-/** Only used by the explicit debug lab. No endpoint discovery, preference changes or service startup. */
+/**
+ * Same-process transport to Chrome's already-running DevTools socket. It does not discover targets,
+ * change browser settings, start a service, or establish target/document authorization. The current
+ * caller is the explicit debug lab; production must add a separately verified host identity adapter.
+ */
 internal object ChromeLocalCdpTransport {
+    private const val HANDSHAKE_TIMEOUT_MILLIS = 4_000
+
     suspend fun connect(): CdpTransport {
         val socket = LocalSocket()
         try {
@@ -31,10 +37,13 @@ internal object ChromeLocalCdpTransport {
                 if (peer.uid != Process.myUid() || peer.pid != Process.myPid()) {
                     throw IOException("Chrome DevTools socket is not owned by this process")
                 }
-                socket.soTimeout = 4_000
+                // Bound only the HTTP upgrade. An idle CDP browser session is a valid long-lived
+                // state; a read timeout here would tear it down after four quiet seconds.
+                socket.soTimeout = HANDSHAKE_TIMEOUT_MILLIS
                 val input = BufferedInputStream(socket.inputStream)
                 val output = socket.outputStream
-                ChromeLabWebSocket.upgrade(input, output)
+                ChromeDevToolsWebSocket.upgrade(input, output)
+                socket.soTimeout = 0 // LocalSocket uses zero for an unbounded idle read.
                 LocalTransport(socket, input, output)
             }
         } catch (failure: Exception) {
@@ -57,7 +66,7 @@ internal object ChromeLocalCdpTransport {
             synchronized(state) {
                 check(!closed && this.listener == null)
                 this.listener = listener
-                Thread({ read() }, "cem-cdp-lab-reader").apply { isDaemon = true }.start()
+                Thread({ read() }, "cem-cdp-reader").apply { isDaemon = true }.start()
             }
         }
 
@@ -68,7 +77,7 @@ internal object ChromeLocalCdpTransport {
                     synchronized(writes) {
                         context.ensureActive()
                         if (closed) false else {
-                            ChromeLabWebSocket.write(output, 1, frame.toByteArray(Charsets.UTF_8))
+                            ChromeDevToolsWebSocket.write(output, 1, frame.toByteArray(Charsets.UTF_8))
                             true
                         }
                     }
@@ -85,9 +94,9 @@ internal object ChromeLocalCdpTransport {
         private fun read() {
             var failure: Exception? = null
             try {
-                ChromeLabWebSocket.read(input,
+                ChromeDevToolsWebSocket.read(input,
                     text = { message -> synchronized(state) { if (!closed) listener?.onFrame(message) } },
-                    ping = { data -> synchronized(writes) { if (!closed) ChromeLabWebSocket.write(output, 10, data) } },
+                    ping = { data -> synchronized(writes) { if (!closed) ChromeDevToolsWebSocket.write(output, 10, data) } },
                 )
             } catch (error: Exception) {
                 failure = error
@@ -106,13 +115,13 @@ internal object ChromeLocalCdpTransport {
             }
             // Android LocalSocket closes the kernel descriptor, also releasing a blocked reader.
             runCatching { socket.close() }
-            notify?.onClosed("Chrome lab socket closed", cause)
+            notify?.onClosed("Chrome DevTools socket closed", cause)
         }
     }
 }
 
-/** RFC 6455's bounded text subset for the private DevTools lab, not a general network client. */
-internal object ChromeLabWebSocket {
+/** RFC 6455's bounded text subset for Chrome's local DevTools endpoint. */
+internal object ChromeDevToolsWebSocket {
     private const val LIMIT = 1024 * 1024
     private val random = SecureRandom()
     private const val GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"

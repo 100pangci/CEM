@@ -7,7 +7,7 @@
 - 验签后的 ZIP 字节使用既有的有界逻辑路径快照。schema 2 记录来源、已验证开发者的公钥指纹、包哈希及商店发布证明指纹；schema 1 继续可读，但没有历史目录/ZIP 或发布身份的区分。更新校验来源、完整开发者指纹、扩展 ID、更高版本和预览时的安装代际；确认后原子换版，不更换扩展存储分区。
 - 管理写入经同一 CEM 进程的 `ExtensionRuntime` 提交、启停、撤权和卸载。Runtime 缓存安装身份、代际和清单，不常驻解压快照；更新或撤权撤销旧租约。生产位仍不提供任何已验证注入阶段，管理接线不是 Chrome 执行接线。
 - `libcem_crx_id` 不链接 Chrome；其 Chromium ID 切片通过 JNI 在 CEM 进程内独立自检。它不是 CRX 签名验证器或宿主执行后端。
-- Debug 实验使用 `ChromeLocalCdpTransport` 连同一进程原本已开启的 Chrome DevTools，复用既有 `CdpClient`。只在 Chrome 面板手动启动固定夹具。该路径不接商品化 Runtime、安装快照、网页 IPC 或第三方扩展，也不改变正式版的 `HostCapabilities`。
+- 同进程传输 `ChromeLocalCdpTransport` 只连接当前进程原本已开启的固定 Chrome DevTools 抽象套接字，并核对内核 peer UID/PID；只对 WebSocket upgrade 设置 4 秒读取超时，成功升级后空闲读取无限等待。`CdpClient` 负责有界入站队列、请求关联、Session 路由和终态断开；不自动重连或重放。当前仍只由 Chrome 面板手动启动的 Debug 固定夹具调用，不接商品化 Runtime、安装快照、网页 IPC 或第三方扩展，也不改变正式版 `HostCapabilities`。正常标签页的宿主 Tab 到 CDP Target 可信绑定、文档身份及重启后的明确重建尚未完成。
 
 ## Phase 1.5：管理面与执行面分离
 
@@ -19,7 +19,7 @@
 
 ## Phase 0.5 的实现边界
 
-- `host/Chrome158Bindings` 封存指定 APK 反射签名；`Chrome158Host` 通过主线程既有代理回调关联 Tab / WebContents / Profile / RFH；`JavaExecutionLab` 仅有内置夹具调用。v0.3 只读回归保留，opt-in Debug 不重复注册两套生命周期 Hook。
+- `host/Chrome158Bindings` 封存指定 APK 反射签名；`Chrome158Host` 通过主线程既有代理回调关联 Tab / WebContents / Profile / RFH；`JavaExecutionLab` 仅有内置夹具调用。目标 APK 的二参数包装方法在 DEX 中固定 world 4，但该 world 不是私有命名空间，也不能构造 Document 身份。v0.3 只读回归保留，opt-in Debug 不重复注册两套生命周期 Hook。
 - `HostContract` 将模块映射键（Browser 会话 UUID、Profile 分区、Tab 代际、WebContents 代际）与宿主 Tab ID、RFH `(childId,routingId)` 区分。进程重启清空模块映射；RFH 不是逻辑 frame 或文档。Java 路线不构造 `DocumentKey` 或 `ExecutionContextKey`；每次观测切换的失效标记只用于拒绝晚回调。URL、标题、指针和计数都不用作文档身份。
 - 回调类型区分 `TabObserved` 和 `TabCreated`、`NavigationFinished` 和 `NavigationCommitted`、`PrimaryPageChanged` 和 `DocumentCreated`。标题只触发固定夹具；生产 `HostCapabilities` 为空，不把实验报告转为扩展授权。BFCache / prerender 激活与销毁应由可信的宿主标识或受授权 CDP 会话驱动，再分别复验。
 - `bridge/cdp` 只依赖已授权的抽象传输，按请求 ID 和 session 路由；超时、取消、detach 或断连清理，队列按帧数和累计字符限制。断连是终态，恢复必须由调用方重验身份并新建连接，不自动重放。PC 端 CDP 测试脚本独立，不进入 APK。`bridge/rpc` 只允许由可信入口签发并撤销的上下文租约调用无副作用的 fixture echo；与真实 Chrome session/frame/document 的发证尚未接通。

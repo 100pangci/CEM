@@ -9,7 +9,7 @@
 | ZIP、Unpacked、签名 CRX3 | 可导入严格 MV3 子集；内容只进入 CEM，来源分别记录。CRX2 不支持。 |
 | Chrome Web Store | 指定 Chrome 构建的原生扩展面板支持官方详情页预填、链接／ID、获取、预览和确认；结果保存至 CEM 安装库。独立 App 支持分享预填及手动检查更新。官方详情页按钮和 Chrome 执行未接通。 |
 | Android Native | Chromium `id_util` 独立原生构建，JNI 仅用于诊断自检；不链接宿主。 |
-| 同进程 CDP | Play Stable `158.0.8127.42` ARM64 的 Debug 固定夹具已通过：同进程 UID/PID 核对、临时 context、顶层首脚本与刷新、命名隔离世界消息、主世界不可见。生产关闭，不计为扩展执行。 |
+| 同进程 CDP | Play Stable `158.0.8127.42` ARM64 的 Debug 固定夹具已通过：同进程 UID/PID 核对、临时 context、顶层首脚本与刷新、命名隔离世界消息、主世界不可见。长连接现仅在 upgrade 阶段有 4 秒读取超时，空闲连接不超时；此改动未在设备端复验。生产关闭，不计为扩展执行。 |
 | `chrome.runtime` / `chrome.storage.local` | 既有离线测试 Host 已通过；Android Chrome 生产未安装绑定。官方 Schema 提取不等于实现。 |
 | 其他 API、资源 origin、Popup、Options、MV3 Worker、消息 | 未实现。第三方扩展在原版 Android Chrome 的真实执行未验证。 |
 

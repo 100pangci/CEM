@@ -62,6 +62,8 @@ internal class Chrome158Bindings(private val loader: ClassLoader) {
     val committed = impl.method("e", url)
     val descendants = frame.method("c", List::class.java)
     val framePrivate = frame.method("isIncognito", Boolean::class.javaPrimitiveType!!)
+    // This exact APK exposes a two-argument wrapper whose DEX hardcodes world ID 4.
+    // World 4 is not reserved or private; this is not a source API or document-identity contract.
     val execute = frame.method("executeJavaScriptInIsolatedWorld", Void.TYPE, String::class.java, callback)
     val gurl = url.getConstructor(String::class.java)
 
