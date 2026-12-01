@@ -6,7 +6,9 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.SystemClock
 import dev.cem.bridge.rpc.ExtensionInstallation
+import dev.cem.host.HostCapabilities
 import dev.cem.runtime.ExtensionRuntime
+import dev.cem.runtime.manifest.RunAt
 import dev.cem.runtime.install.InstallException
 import dev.cem.runtime.install.InstallFailure
 import dev.cem.runtime.install.InstallLimits
@@ -84,6 +86,9 @@ internal class ManagerRepository private constructor(private val app: Context) {
     private val storage by lazy { LocalStorage(Files.createDirectories(File(app.noBackupFilesDir, "local-storage-v1").toPath())) }
     // Share the existing installation and storage owner. No production Chrome timing is verified.
     private val runtime by lazy { ExtensionRuntime(store, storage, verifiedTimings = emptySet()) }
+    private val stableProfileId by lazy(::loadStableProfileId)
+    private val runtimeExecutionLock = Any()
+    @Volatile private var runtimeExecutionBridge: RuntimeExecutionBridge? = null
     private val staging by lazy {
         File(app.cacheDir, "cem-import").also { directory ->
             Files.createDirectories(directory.toPath())
@@ -234,6 +239,63 @@ internal class ManagerRepository private constructor(private val app: Context) {
     // Only HostProvider's authenticated, process-lifetime session coordinator may call this.
     fun reportHost(status: HostStatus?) { mutableHost.value = status }
 
+    val runtimeExecutionReady: Boolean get() = HostCapabilities.production.productionExecutionReady
+
+    suspend fun openRuntimeDocument(
+        session: String, profile: String, frame: String, document: String, url: String,
+        mainFrame: Boolean, offTheRecord: Boolean,
+    ) = write {
+        executionBridge().openDocument(session, profile, frame, document, url, mainFrame, offTheRecord)
+    }
+
+    suspend fun runtimePhase(session: String, frame: String, document: String, timing: String): ExecutionPhase =
+        write { executionBridge().phase(session, frame, document, timing) }
+
+    suspend fun bindRuntimeEndpoint(endpoint: String, context: String): Boolean =
+        write { executionBridge().bind(endpoint, context) }
+
+    suspend fun dispatchRuntimeRequest(endpoint: String, context: String, request: String): ExecutionReply =
+        write { executionBridge().dispatch(endpoint, context, request) }
+
+    suspend fun closeRuntimeDocument(session: String, frame: String, document: String) = write {
+        runtimeExecutionBridge?.closeDocument(session, frame, document)
+    }
+
+    suspend fun closeRuntimeSession(session: String) = write {
+        runtimeExecutionBridge?.closeSession(session)
+    }
+
+    suspend fun closeRuntimeExecution() = write {
+        synchronized(runtimeExecutionLock) {
+            runtimeExecutionBridge?.close()
+            runtimeExecutionBridge = null
+        }
+    }
+
+    private fun executionBridge(): RuntimeExecutionBridge = synchronized(runtimeExecutionLock) {
+        runtimeExecutionBridge ?: RuntimeExecutionBridge(runtime, ::stableProfileId).also {
+            runtimeExecutionBridge = it
+        }
+    }
+
+    private fun loadStableProfileId(): UUID {
+        val preferences = app.getSharedPreferences("cem-runtime-profile-v1", Context.MODE_PRIVATE)
+        val current = preferences.getString("stable-profile-id", null)
+        if (current != null) {
+            return try {
+                UUID.fromString(current).takeIf { it.toString() == current }
+                    ?: throw ManagerFailure("PROFILE_PARTITION_INVALID")
+            } catch (_: IllegalArgumentException) {
+                throw ManagerFailure("PROFILE_PARTITION_INVALID")
+            }
+        }
+        val created = UUID.randomUUID()
+        if (!preferences.edit().putString("stable-profile-id", created.toString()).commit()) {
+            throw ManagerFailure("PROFILE_PARTITION_UNAVAILABLE")
+        }
+        return created
+    }
+
     private fun ensureLoaded() {
         if (!loaded) {
             val summaries = store.summarize { it.summary() }
@@ -286,6 +348,7 @@ private fun isNoUpdate(error: Exception): Boolean = error is InstallException &&
 internal class ManagerFailure(val code: String) : IOException(code)
 internal fun managerErrorCode(error: Exception): String = when (error) {
     is ManagerFailure -> error.code
+    is RuntimeExecutionFailure -> error.code
     is InstallException -> (error.failure.name + error.manifestIssues.firstOrNull()?.let { ":${it.code.name}" }.orEmpty())
     is SecurityException -> "ACCESS_DENIED"
     is IOException -> "IO"

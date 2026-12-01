@@ -32,6 +32,7 @@ credentials.json
 secrets.properties
 key.properties
 keystore.properties
+signing.properties
 *.jks
 *.keystore
 *.p12

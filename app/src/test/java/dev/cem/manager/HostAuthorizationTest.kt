@@ -55,7 +55,7 @@ class HostAuthorizationTest {
 
     @Test fun deadOrUnavailableCallbackNeverAppearsConnected() {
         var status: HostStatus? = null
-        val sessions = HostSessions<Any> { status = it }
+        val sessions = HostSessions<Any>(report = { status = it })
         val report = HostStatus(102, "158", 1, "AVAILABLE", "CHROME_158", "ARMED", null)
         assertFalse(sessions.register(12, 0, Any(), report) { _, _ -> true })
         assertFalse(sessions.register(12, 2, Any(), report) { _, _ -> false })

@@ -1,5 +1,9 @@
 # Play Stable ARM64 取证与真机验收
 
+## 本地开发签名
+
+本地 Debug 与 `deviceSmoke` 构建读取用户目录下的 `.config/cem/signing.properties`，签名配置和凭据不进入仓库。当前配置复用 Android SDK 的用户级 Debug Keystore；构建产物证书 SHA-256 为 `9bd54b86999f0c0bd7839a14465b69680701b63b9f2c4da686ced7d95661e691`。该密钥独立于工作目录，换分支或 Agent 会话时不要重新生成或删除。CI 未提供这份本地配置时使用 CI 自己的 Debug 签名，不用于更新设备安装。
+
 ## Phase 2：签名安装及同进程实验
 
 - 常规 APK：保持设备解锁；装包后运行 `tests/android-manager-smoke.py`。重新打开 CEM，从系统选择器导入用 `python -I tests/make-signed-crx-fixture.py <新的输出文件>` 生成的 CRX3；预览应显示本地签名来源，取消不写入，确认后新装默认禁用。诊断导出 `runtime.nativeCrxIdSelfTest` 是固定输入的真实 JNI 核对。

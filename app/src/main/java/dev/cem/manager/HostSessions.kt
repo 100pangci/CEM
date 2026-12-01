@@ -1,7 +1,10 @@
 package dev.cem.manager
 
 /** Single active Chrome process. Binder lifetimes, not wall clock or self-reported IDs, own liveness. */
-internal class HostSessions<T : Any>(private val report: (HostStatus?) -> Unit) {
+internal class HostSessions<T : Any>(
+    private val report: (HostStatus?) -> Unit,
+    private val onDeath: (T) -> Unit = {},
+) {
     private var active: Session<T>? = null
 
     @Synchronized
@@ -36,6 +39,7 @@ internal class HostSessions<T : Any>(private val report: (HostStatus?) -> Unit) 
         if (active === candidate) {
             active = null
             report(null)
+            onDeath(candidate.token)
         }
     }
 

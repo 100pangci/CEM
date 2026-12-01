@@ -16,7 +16,8 @@ internal data class DocumentKey(val frame: FrameKey, val hostDocumentToken: UUID
 internal data class ExecutionContextKey(val document: DocumentKey, val connection: UUID, val uniqueContext: String)
 
 internal enum class HostCapability {
-    TAB_LIFECYCLE, DOCUMENT_IDENTITY, FRAME_LIFECYCLE, ISOLATED_EXECUTION, MULTIPLE_ISOLATED_WORLDS,
+    TAB_LIFECYCLE, TARGET_IDENTITY, DOCUMENT_IDENTITY, PROFILE_IDENTITY, FRAME_LIFECYCLE,
+    ISOLATED_EXECUTION, MULTIPLE_ISOLATED_WORLDS,
     AUTHENTICATED_MESSAGING, DOCUMENT_START, DOCUMENT_END, DOCUMENT_IDLE, INTERNAL_CDP, NETWORK_INTERCEPTION,
 }
 
@@ -24,6 +25,19 @@ internal data class VerifiedScope(val build: String, val scope: String, val evid
 
 internal class HostCapabilities private constructor(private val enabled: Map<HostCapability, VerifiedScope>) {
     operator fun get(capability: HostCapability): VerifiedScope? = enabled[capability]
+    fun supports(vararg capabilities: HostCapability): Boolean = capabilities.all { it in enabled }
+    val productionExecutionReady: Boolean
+        get() = supports(
+            HostCapability.INTERNAL_CDP,
+            HostCapability.TARGET_IDENTITY,
+            HostCapability.DOCUMENT_IDENTITY,
+            HostCapability.PROFILE_IDENTITY,
+            HostCapability.FRAME_LIFECYCLE,
+            HostCapability.ISOLATED_EXECUTION,
+            HostCapability.MULTIPLE_ISOLATED_WORLDS,
+            HostCapability.AUTHENTICATED_MESSAGING,
+            HostCapability.DOCUMENT_IDLE,
+        )
 
     companion object {
         // Lab observations are not production feature flags.

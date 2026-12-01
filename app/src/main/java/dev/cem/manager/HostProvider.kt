@@ -23,7 +23,12 @@ import kotlinx.coroutines.withTimeoutOrNull
 /** Main-process control plane. No provider URI is queryable, writable or openable. */
 class HostProvider : ContentProvider() {
     private val repo by lazy { ManagerRepository.get(requireNotNull(context)) }
-    private val sessions by lazy { HostSessions<IBinder>(repo::reportHost) }
+    private val sessions by lazy {
+        HostSessions<IBinder>(
+            report = repo::reportHost,
+            onDeath = { scope.launch { runCatching { repo.closeRuntimeExecution() } } },
+        )
+    }
     private val calls = Semaphore(2)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -132,6 +137,9 @@ class HostProvider : ContentProvider() {
                 }
                 HostProtocol.STORE_START, HostProtocol.STORE_PREVIEW,
                 HostProtocol.STORE_CONFIRM, HostProtocol.STORE_DISCARD -> storeCall(method, token, extras)
+                HostProtocol.RUNTIME_OPEN_DOCUMENT, HostProtocol.RUNTIME_PHASE, HostProtocol.RUNTIME_BIND,
+                HostProtocol.RUNTIME_DISPATCH, HostProtocol.RUNTIME_CLOSE_DOCUMENT,
+                HostProtocol.RUNTIME_CLOSE_SESSION -> runtimeCall(method, extras)
                 else -> failure("IPC_METHOD")
             }
         } catch (exception: SecurityException) {
@@ -143,6 +151,103 @@ class HostProvider : ContentProvider() {
             calls.release()
         }
     }
+
+    @Suppress("DEPRECATION")
+    private fun runtimeCall(method: String, extras: Bundle): Bundle {
+        if (!repo.runtimeExecutionReady) return failure("EXECUTION_UNVERIFIED")
+        return try {
+            runBlocking {
+                withTimeoutOrNull(CALL_BUDGET_MS) {
+                    when (method) {
+                        HostProtocol.RUNTIME_OPEN_DOCUMENT -> {
+                            val session = uuidField(extras, "session") ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
+                            val profile = uuidField(extras, "profile") ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
+                            val frame = uuidField(extras, "frame") ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
+                            val document = uuidField(extras, "document") ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
+                            val url = extras.getString("url")?.takeIf { it.length in 1..8_192 }
+                                ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
+                            val mainFrame = extras.get("mainFrame") as? Boolean
+                                ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
+                            val offTheRecord = extras.get("offTheRecord") as? Boolean
+                                ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
+                            repo.openRuntimeDocument(session, profile, frame, document, url, mainFrame, offTheRecord)
+                            success()
+                        }
+                        HostProtocol.RUNTIME_PHASE -> {
+                            val session = uuidField(extras, "session") ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
+                            val frame = uuidField(extras, "frame") ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
+                            val document = uuidField(extras, "document") ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
+                            val timing = extras.getString("timing")?.takeIf { it.length <= 32 }
+                                ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
+                            val phase = repo.runtimePhase(session, frame, document, timing)
+                            success().apply {
+                                putParcelableArrayList("batches", ArrayList(phase.batches.map { batch ->
+                                    Bundle().apply {
+                                        putString("endpoint", batch.endpoint)
+                                        putString("id", batch.extensionId)
+                                        putString("installation", batch.installationId)
+                                        putLong("generation", batch.generation)
+                                        putString("version", batch.version)
+                                        putString("manifest", batch.manifestText)
+                                        putBoolean("storageAllowed", batch.storageAllowed)
+                                        putStringArrayList("paths", ArrayList(batch.scripts.map { it.path }))
+                                        putStringArrayList("scripts", ArrayList(batch.scripts.map { it.text }))
+                                    }
+                                }))
+                                putParcelableArrayList("unavailable", ArrayList(phase.unavailable.map { gap ->
+                                    Bundle().apply {
+                                        putString("id", gap.extensionId)
+                                        putInt("index", gap.scriptIndex)
+                                        putString("timing", gap.timing)
+                                    }
+                                }))
+                            }
+                        }
+                        HostProtocol.RUNTIME_BIND -> {
+                            val endpoint = uuidField(extras, "endpoint") ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
+                            val contextId = uuidField(extras, "context") ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
+                            if (repo.bindRuntimeEndpoint(endpoint, contextId)) success() else failure("INVALID_CONTEXT")
+                        }
+                        HostProtocol.RUNTIME_DISPATCH -> {
+                            val endpoint = uuidField(extras, "endpoint") ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
+                            val contextId = uuidField(extras, "context") ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
+                            val request = extras.getString("request")?.takeIf { it.length <= 65_536 }
+                                ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
+                            val reply = repo.dispatchRuntimeRequest(endpoint, contextId, request)
+                            success().apply {
+                                putString("reply", reply.wire)
+                                putParcelableArrayList("events", ArrayList(reply.events.map { event ->
+                                    Bundle().apply {
+                                        putString("endpoint", event.endpoint)
+                                        putString("name", event.name)
+                                        putString("arguments", event.arguments)
+                                    }
+                                }))
+                            }
+                        }
+                        HostProtocol.RUNTIME_CLOSE_DOCUMENT -> {
+                            val session = uuidField(extras, "session") ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
+                            val frame = uuidField(extras, "frame") ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
+                            val document = uuidField(extras, "document") ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
+                            repo.closeRuntimeDocument(session, frame, document)
+                            success()
+                        }
+                        HostProtocol.RUNTIME_CLOSE_SESSION -> {
+                            val session = uuidField(extras, "session") ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
+                            repo.closeRuntimeSession(session)
+                            success()
+                        }
+                        else -> failure("IPC_METHOD")
+                    }
+                } ?: failure("IPC_TIMEOUT")
+            }
+        } catch (exception: Exception) {
+            failure(managerErrorCode(exception))
+        }
+    }
+
+    private fun uuidField(extras: Bundle, key: String): String? =
+        extras.getString(key)?.takeIf { it.length == 36 && UUID_VALUE.matches(it) }
 
     private fun storeCall(method: String, owner: IBinder, extras: Bundle): Bundle {
         val request = extras.getString("request")?.takeIf { it.length == 36 && REQUEST_ID.matches(it) }
@@ -225,6 +330,7 @@ class HostProvider : ContentProvider() {
         const val CALL_BUDGET_MS = 4_000L
         val REVISION = Regex("[0-9a-f]{32}:[1-9][0-9]{0,18}")
         val REQUEST_ID = Regex("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+        val UUID_VALUE = REQUEST_ID
         val SPLIT_CODES = setOf("AVAILABLE", "MISSING", "FAILED")
         val ADAPTER_CODES = setOf("CHROME_158", "UNSUPPORTED", "UNAVAILABLE")
         val MENU_CODES = setOf("NOT_INSTALLED", "ARMED", "INSERTED", "CLICKED", "UNSUPPORTED", "FAILED", "ID_CONFLICT")

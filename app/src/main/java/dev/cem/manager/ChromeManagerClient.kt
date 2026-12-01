@@ -132,6 +132,110 @@ internal class ChromeManagerClient(
         Unit
     }
 
+    suspend fun openRuntimeDocument(
+        session: String,
+        profile: String,
+        frame: String,
+        document: String,
+        url: String,
+        mainFrame: Boolean,
+        offTheRecord: Boolean,
+    ) {
+        executionCall(HostProtocol.RUNTIME_OPEN_DOCUMENT, Bundle().apply {
+            putString("session", session)
+            putString("profile", profile)
+            putString("frame", frame)
+            putString("document", document)
+            putString("url", url)
+            putBoolean("mainFrame", mainFrame)
+            putBoolean("offTheRecord", offTheRecord)
+        })
+    }
+
+    @Suppress("DEPRECATION")
+    suspend fun runtimePhase(session: String, frame: String, document: String, timing: String): ExecutionPhase {
+        val payload = executionCall(HostProtocol.RUNTIME_PHASE, Bundle().apply {
+            putString("session", session)
+            putString("frame", frame)
+            putString("document", document)
+            putString("timing", timing)
+        })
+        val batches = payload.getParcelableArrayList<Bundle>("batches") ?: throw ManagerFailure("IPC_RESPONSE")
+        val unavailable = payload.getParcelableArrayList<Bundle>("unavailable") ?: throw ManagerFailure("IPC_RESPONSE")
+        if (batches.size > ManagerRepository.MAX_INSTALLS || unavailable.size > 256) throw ManagerFailure("IPC_RESPONSE")
+        val scriptsBytes = longArrayOf(0L)
+        val decodedBatches = batches.map { row ->
+            val endpoint = row.getString("endpoint")?.takeIf(::isRuntimeToken) ?: throw ManagerFailure("IPC_RESPONSE")
+            val id = row.getString("id")?.takeIf(InstallPaths::isExtensionId) ?: throw ManagerFailure("IPC_RESPONSE")
+            val installation = row.getString("installation")?.takeIf(::isRuntimeToken) ?: throw ManagerFailure("IPC_RESPONSE")
+            val generation = row.getLong("generation", -1L).takeIf { it > 0L } ?: throw ManagerFailure("IPC_RESPONSE")
+            val version = row.getString("version")?.takeIf { it.length in 1..64 } ?: throw ManagerFailure("IPC_RESPONSE")
+            val manifest = row.getString("manifest")?.takeIf { it.length <= 256 * 1024 } ?: throw ManagerFailure("IPC_RESPONSE")
+            if (!row.containsKey("storageAllowed")) throw ManagerFailure("IPC_RESPONSE")
+            val paths = row.getStringArrayList("paths") ?: throw ManagerFailure("IPC_RESPONSE")
+            val texts = row.getStringArrayList("scripts") ?: throw ManagerFailure("IPC_RESPONSE")
+            if (paths.isEmpty() || paths.size != texts.size || paths.size > 64) throw ManagerFailure("IPC_RESPONSE")
+            val files = paths.indices.map { index ->
+                val path = paths[index].takeIf { it.length in 1..4096 } ?: throw ManagerFailure("IPC_RESPONSE")
+                val text = texts[index].takeIf { it.length <= 256 * 1024 } ?: throw ManagerFailure("IPC_RESPONSE")
+                scriptsBytes[0] += path.toByteArray(Charsets.UTF_8).size + text.toByteArray(Charsets.UTF_8).size
+                if (scriptsBytes[0] > 256 * 1024) throw ManagerFailure("IPC_RESPONSE")
+                ExecutionScript(path, text)
+            }
+            ExecutionBatch(endpoint, id, installation, generation, version, manifest, row.getBoolean("storageAllowed"), files)
+        }
+        val decodedUnavailable = unavailable.map { row ->
+            val id = row.getString("id")?.takeIf(InstallPaths::isExtensionId) ?: throw ManagerFailure("IPC_RESPONSE")
+            val index = row.getInt("index", -1).takeIf { it in 0..4096 } ?: throw ManagerFailure("IPC_RESPONSE")
+            val phase = row.getString("timing")?.takeIf { it.length <= 32 } ?: throw ManagerFailure("IPC_RESPONSE")
+            ExecutionTimingGap(id, index, phase)
+        }
+        return ExecutionPhase(decodedBatches, decodedUnavailable)
+    }
+
+    suspend fun bindRuntimeEndpoint(endpoint: String, context: String) {
+        executionCall(HostProtocol.RUNTIME_BIND, Bundle().apply {
+            putString("endpoint", endpoint)
+            putString("context", context)
+        })
+    }
+
+    @Suppress("DEPRECATION")
+    suspend fun dispatchRuntimeRequest(endpoint: String, context: String, request: String): ExecutionReply {
+        val payload = executionCall(HostProtocol.RUNTIME_DISPATCH, Bundle().apply {
+            putString("endpoint", endpoint)
+            putString("context", context)
+            putString("request", request)
+        })
+        val wire = payload.getString("reply")?.takeIf { it.length <= 65_536 } ?: throw ManagerFailure("IPC_RESPONSE")
+        val rows = payload.getParcelableArrayList<Bundle>("events") ?: throw ManagerFailure("IPC_RESPONSE")
+        if (rows.size > 4_096) throw ManagerFailure("IPC_RESPONSE")
+        val events = rows.map { row ->
+            val target = row.getString("endpoint")?.takeIf(::isRuntimeToken) ?: throw ManagerFailure("IPC_RESPONSE")
+            val name = row.getString("name")?.takeIf { it == "storage.onChanged" } ?: throw ManagerFailure("IPC_RESPONSE")
+            val arguments = row.getString("arguments")?.takeIf { it.length <= 65_536 } ?: throw ManagerFailure("IPC_RESPONSE")
+            ExecutionEvent(target, name, arguments)
+        }
+        return ExecutionReply(wire, events)
+    }
+
+    suspend fun closeRuntimeDocument(session: String, frame: String, document: String) {
+        executionCall(HostProtocol.RUNTIME_CLOSE_DOCUMENT, Bundle().apply {
+            putString("session", session); putString("frame", frame); putString("document", document)
+        })
+    }
+
+    suspend fun closeRuntimeSession(session: String) {
+        executionCall(HostProtocol.RUNTIME_CLOSE_SESSION, Bundle().apply { putString("session", session) })
+    }
+
+    private suspend fun executionCall(method: String, fields: Bundle): Bundle = transact { call ->
+        register(call)
+        call(method, fields)
+    }
+
+    private fun isRuntimeToken(value: String): Boolean = value.length == 36 && RUNTIME_TOKEN.matches(value)
+
     suspend fun fetchStorePreview(request: String, extensionId: String): HostStorePreview {
         transact { call ->
             register(call)
@@ -222,5 +326,8 @@ internal class ChromeManagerClient(
     override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
     override fun onActivityDestroyed(activity: Activity) = Unit
 
-    private companion object { val CODE = Regex("[A-Z0-9_:]+") }
+    private companion object {
+        val CODE = Regex("[A-Z0-9_:]+")
+        val RUNTIME_TOKEN = Regex("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+    }
 }

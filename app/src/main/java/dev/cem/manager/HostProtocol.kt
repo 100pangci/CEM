@@ -28,6 +28,12 @@ internal object HostProtocol {
     const val STORE_PREVIEW = "storePreview"
     const val STORE_CONFIRM = "storeConfirm"
     const val STORE_DISCARD = "storeDiscard"
+    const val RUNTIME_OPEN_DOCUMENT = "runtimeOpenDocument"
+    const val RUNTIME_PHASE = "runtimePhase"
+    const val RUNTIME_BIND = "runtimeBind"
+    const val RUNTIME_DISPATCH = "runtimeDispatch"
+    const val RUNTIME_CLOSE_DOCUMENT = "runtimeCloseDocument"
+    const val RUNTIME_CLOSE_SESSION = "runtimeCloseSession"
     const val PAGE_SIZE = 8
     const val CHANGE = 1
     const val CALLBACK_DESCRIPTOR = "dev.cem.host.ChangeV1"

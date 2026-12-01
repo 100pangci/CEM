@@ -1,3 +1,6 @@
+import java.io.File
+import java.util.Properties
+
 plugins {
     id("com.android.application") version "9.2.0"
     id("org.jetbrains.kotlin.plugin.compose") version "2.3.21"
@@ -18,11 +21,40 @@ require(!isolatedSmoke || (hostLabToken.isEmpty() && cdpLab == "false")) {
     "cemIsolatedSmoke cannot enable Chrome host labs"
 }
 
+val cemSigningPropertiesFile = File(System.getProperty("user.home"), ".config/cem/signing.properties")
+val cemSigningProperties = Properties().apply {
+    if (cemSigningPropertiesFile.isFile) cemSigningPropertiesFile.inputStream().use { load(it) }
+}
+val usePersistentCemSigning = cemSigningPropertiesFile.isFile
+require(usePersistentCemSigning || providers.environmentVariable("CI").isPresent) {
+    "Create the user-local CEM signing configuration at ${cemSigningPropertiesFile.absolutePath}"
+}
+fun cemSigningValue(name: String): String =
+    cemSigningProperties.getProperty(name)?.takeIf { it.isNotBlank() }
+        ?: error("Missing '$name' in the user-local CEM signing configuration")
+if (usePersistentCemSigning) {
+    val keystore = File(cemSigningValue("storeFile"))
+    require(keystore.isAbsolute && keystore.isFile) { "Configured CEM development keystore is unavailable" }
+    require(cemSigningValue("storePassword").isNotEmpty())
+    require(cemSigningValue("keyAlias").isNotEmpty())
+    require(cemSigningValue("keyPassword").isNotEmpty())
+}
+
 android {
     namespace = "dev.cem.probe"
     compileSdk = 36
     buildToolsVersion = "36.0.0"
     ndkVersion = "28.2.13676358"
+    if (usePersistentCemSigning) {
+        signingConfigs {
+            create("cemDevelopment") {
+                storeFile = File(cemSigningValue("storeFile"))
+                storePassword = cemSigningValue("storePassword")
+                keyAlias = cemSigningValue("keyAlias")
+                keyPassword = cemSigningValue("keyPassword")
+            }
+        }
+    }
     buildFeatures {
         buildConfig = true
         compose = true
@@ -30,6 +62,7 @@ android {
 
     buildTypes {
         debug {
+            if (usePersistentCemSigning) signingConfig = signingConfigs.getByName("cemDevelopment")
             buildConfigField("String", "HOST_LAB_TOKEN", "\"$hostLabToken\"")
             buildConfigField("boolean", "CDP_LAB", cdpLab)
         }

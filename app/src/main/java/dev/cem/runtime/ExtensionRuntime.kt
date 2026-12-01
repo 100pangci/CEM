@@ -67,7 +67,14 @@ internal data class ScheduleResult(
     val unavailable: List<TimingUnavailable> = emptyList(),
 )
 
-internal data class ApiMetadata(val id: String, val manifestText: String, val storageAllowed: Boolean)
+internal data class ApiMetadata(
+    val id: String,
+    val installationId: String,
+    val generation: Long,
+    val version: String,
+    val manifestText: String,
+    val storageAllowed: Boolean,
+)
 internal data class ApiEvent(val destination: RuntimeEndpoint, val name: String, val arguments: JsonArray)
 internal data class ApiReply(val wire: JsonObject, val events: List<ApiEvent> = emptyList())
 
@@ -234,7 +241,14 @@ internal class ExtensionRuntime(
 
     @Synchronized
     fun metadata(endpoint: RuntimeEndpoint): ApiMetadata? = endpoints[endpoint]?.takeIf { available(endpoint) }?.let {
-        ApiMetadata(it.extension.identity.extensionId, it.extension.manifestJson.toString(), it.storageAllowed)
+        ApiMetadata(
+            id = it.extension.identity.extensionId,
+            installationId = it.extension.identity.installationId,
+            generation = it.extension.generation,
+            version = it.extension.manifest.version.text,
+            manifestText = it.extension.manifestJson.toString(),
+            storageAllowed = it.storageAllowed,
+        )
     }
 
     @Synchronized

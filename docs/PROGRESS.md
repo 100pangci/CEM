@@ -1,3 +1,21 @@
+# Phase 2.6 进度（2026-12-01）
+
+## 本轮状态
+
+- 2026-12-01 真机复检：Android 17 / API 37 / ARM64；Chrome `158.0.8127.42`（`812704204`），PackageManager 安装器报告 `com.android.vending`。按用户指示卸载签名不匹配的 `dev.cem.probe` 后安装本轮 APK（`0.7.0` / versionCode 6），旧包应用数据已清除。经用户确认保存页面输入后重启 Chrome；LSPosed 日志确认 `dev.cem.probe` 在 Chrome 主进程加载（API 102、`scope=stable_browser`、`split_probe=available`、`menu_adapter=ARMED`）。CEM 诊断显示 Host 已上报：API 102、Chrome 158、Split `AVAILABLE`、Adapter `CHROME_158`、Menu `ARMED`、无错误。生产 Runtime 与注入时序仍标为未验证。详见[设备复测记录](evidence/phase26-device.md)。
+- 已固定本机 Debug 签名：沿用用户级 Android Debug Keystore；本地 Debug APK 指纹匹配。Gradle 只从用户目录的 `.config/cem/signing.properties` 读取本地凭据；该文件和 Keystore 不在仓库，Debug/`deviceSmoke` 共用该签名，CI 没有本地配置时使用 CI 自己的 Debug 签名。配置见[真机操作](DEVICE_TEST.md)。
+- 最近一轮 `assembleDebug assembleDebugAndroidTest testDebugUnitTest lintDebug` 通过；Debug APK 与 AndroidTest APK 已生成。JVM 单元测试 249 项，0 失败、5 跳过，Lint 通过。设备上新 APK 安装成功；`android-manager-smoke.py` 通过，确认 CEM 界面可启动且 Shell UID 被拒绝。Chrome 重启后模块加载和 Host 注册通过，具体状态见上；普通标签扩展执行仍未验证。此前 APK 审计 27 项、Native 源码 pin 检查、Schema 清单生成、Node/Python 语法检查和 host CMake 构建通过；CTest 使用 Visual Studio 的 `Debug` 配置后 1/1 通过。
+
+## Target 身份关联
+
+- 固定 Chromium revision 的 `DevToolsAgentHost` 声明了 `GetOrCreateFor(WebContents*)`、`GetOrCreateForTab(WebContents*)`、`GetForId()`、`GetId()` 和 `GetWebContents()`；`WebContentsDevToolsAgentHost` 也有按 `WebContents` 查找/创建的接口。这是可继续验证的 C++ 接入候选，不等于目标 APK 提供可供 Xposed 模块调用的稳定 ABI。
+- 当前设备 DEX（Chrome 158.0.8127.42）的既有审计确认 Java 包装方法固定使用 world 4，但 CDP `TargetInfo.targetId` 来自 AgentHost ID，仍不含 `WebContents` 身份；该 DEX 证据不能建立 Target/Document 关联。设备 APK 的 Native 动态导出仍未核对，Chromium C++ 头文件也不证明 Xposed 可用的稳定 ABI；没有添加猜测性 JNI、指针映射或按 URL/标题配对，生产执行继续关闭。详见[身份关联审计](evidence/phase25-identity-audit.md)。
+- 当前 `ExtensionRuntime` 仍由管理进程持有真实安装库和存储。新增 `RuntimeExecutionBridge` 和认证 Provider/Client IPC，能向受信 Host 传输 Runtime 已匹配的脚本快照与安装代际，并转发受限的 Storage RPC；本地测试覆盖实际安装库、Storage、启用代际、会话清理和禁用撤权。Chrome Host 尚无可信普通 Tab → Target → 文档 → ExecutionContext 关联，生产 Host 能力为空。标准 MV3 Fixture 仍未在普通 Chrome 标签中执行。
+
+模块现已在 Chrome 中加载且 Host 会话已注册；仍需从 LSPosed 管理配置确认模块作用域仅选中 Chrome。新增 Runtime IPC 尚未由 Chrome Host Adapter 调用，可信普通 Tab → Target → Document → ExecutionContext 关联也未建立。生产执行保持关闭；标准 MV3、真实多扩展隔离与撤权仍未通过真机验收。
+
+---
+
 # Phase 2.5 进度（2026-11-30）
 
 Phase 2.5 已开始推进。验收对象仍是未经修改的 Google Play Chrome `158.0.8127.42`（`812704204`），Android 17 ARM64。**CEM 的签名安装后端和临时标签的隔离 RPC 已分别验证；Chrome 生产扩展后端尚未接通。**
