@@ -2,8 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Chrome Web Store previews are fetched only after an explicit user action. -->
+    <!-- Store requests require a user action or an explicitly enabled periodic job. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <queries>
         <package android:name="com.android.chrome" />
@@ -38,6 +39,17 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name="dev.cem.runtime.pages.android.ExtensionPageActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@style/Theme.Cem" />
+
+        <service
+            android:name="dev.cem.manager.StoreUpdateJob"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <provider
             android:name="dev.cem.manager.HostProvider"

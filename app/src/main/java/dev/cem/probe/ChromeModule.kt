@@ -6,8 +6,12 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Process
 import android.util.Log
-import dev.cem.host.Chrome158Bindings
 import dev.cem.host.Chrome158Host
+import dev.cem.host.discovery.AdapterState
+import dev.cem.host.discovery.HostAdapterResolution
+import dev.cem.host.discovery.HostAdapterResolver
+import dev.cem.host.discovery.InstalledChromeReader
+import dev.cem.host.discovery.ResolutionError
 import dev.cem.manager.ChromeExtensionPanel
 import dev.cem.manager.ChromeManagerClient
 import dev.cem.manager.HostStatus
@@ -21,13 +25,14 @@ import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-/** Chrome Stable process entry: management integration plus guarded historical probes. */
+/** Chrome Stable process entry: independent adapter resolution plus guarded historical probes. */
 class ChromeModule : XposedModule() {
     @Volatile
     private var isStableBrowser = false
     private val didProbePackage = AtomicBoolean()
     private val didProbeSplit = AtomicBoolean()
     private val startupHook = AtomicReference<HookHandle?>()
+    private val hostResolver = AtomicReference<HostAdapterResolver?>()
 
     override fun onModuleLoaded(param: ModuleLoadedParam) {
         if (!ProbeScope.acceptsProcess(param.isSystemServer, param.processName)) return
@@ -77,28 +82,44 @@ class ChromeModule : XposedModule() {
     }
 
     private fun observeChromeSplit(app: Application) {
+        val resolver = requireNotNull(
+            hostResolver.updateAndGet { current ->
+                current ?: HostAdapterResolver(InstalledChromeReader(app))
+            },
+        )
         val splitName = "chrome"
         if (app.applicationInfo.splitNames?.contains(splitName) != true) {
             record("split_probe", "split=$splitName;result=not_installed")
-            diagnostic("manager_setup") { connectManager(app, null, "MISSING") }
+            val resolution = resolver.resolve(chromeSplitLoadable = false)
+            reportResolution(resolution)
+            diagnostic("manager_setup") { connectManager(app, null, "MISSING", resolution) }
             return
         }
         val loader = try {
             app.createContextForSplit(splitName).classLoader
         } catch (_: PackageManager.NameNotFoundException) {
             record("split_probe", "split=$splitName;result=not_found")
-            diagnostic("manager_setup") { connectManager(app, null, "FAILED") }
+            val resolution = resolver.resolve(chromeSplitLoadable = false)
+            reportResolution(resolution)
+            diagnostic("manager_setup") { connectManager(app, null, "FAILED", resolution) }
             return
         }
-        diagnostic("manager_setup") { connectManager(app, loader, "AVAILABLE") }
+        val resolution = resolver.resolve(chromeSplitLoadable = true)
+        reportResolution(resolution)
+        diagnostic("manager_setup") { connectManager(app, loader, "AVAILABLE", resolution) }
         record("split_probe", "split=$splitName;result=available")
         observe("chrome_split", loader)
         if (BuildConfig.HOST_LAB_TOKEN.isNotEmpty()) {
-            diagnostic("host_lab_setup") {
-                Chrome158Host.start(app, this, loader, BuildConfig.HOST_LAB_TOKEN, ::recordHostLab) { observation ->
-                    // Do not include identities or Chrome private values in logcat.
-                    recordHostLab("host_event", "kind=${observation.javaClass.simpleName}")
+            val profile = resolution.hostProfile
+            if (resolution.states.host == AdapterState.SUPPORTED && profile != null) {
+                diagnostic("host_lab_setup") {
+                    Chrome158Host.start(app, this, loader, profile, BuildConfig.HOST_LAB_TOKEN, ::recordHostLab) { observation ->
+                        // Do not include identities or Chrome private values in logcat.
+                        recordHostLab("host_event", "kind=${observation.javaClass.simpleName}")
+                    }
                 }
+            } else {
+                recordHostLab("host_lab", "result=adapter_unsupported")
             }
         } else {
             diagnostic("tab_lifecycle_setup") { TabLifecycleProbe.observe(app, this, loader, ::record) }
@@ -106,31 +127,66 @@ class ChromeModule : XposedModule() {
     }
 
     @Suppress("DEPRECATION")
-    private fun connectManager(app: Application, loader: ClassLoader?, split: String) {
+    private fun connectManager(
+        app: Application,
+        loader: ClassLoader?,
+        split: String,
+        resolution: HostAdapterResolution,
+    ) {
         if (!authenticateChrome(app.packageManager, Process.myUid())) return
         val info = app.packageManager.getPackageInfo(ProbeScope.STABLE, 0)
-        val supported = loader != null && Chrome158Bindings.supports(app)
+        val menu = when (resolution.states.menu) {
+            AdapterState.SUPPORTED -> "NOT_INSTALLED"
+            else -> "UNSUPPORTED"
+        }
         val initialStatus = HostStatus(
             apiVersion, info.versionName.orEmpty(), info.longVersionCode, split,
-            when { supported -> "CHROME_158"; loader == null -> "UNAVAILABLE"; else -> "UNSUPPORTED" },
-            if (supported) "NOT_INSTALLED" else "UNSUPPORTED",
-            when {
-                split == "MISSING" -> "SPLIT_MISSING"
-                split == "FAILED" -> "SPLIT_FAILED"
-                !supported -> "UNKNOWN_CHROME_BUILD"
-                else -> null
+            resolution.adapterId ?: when (resolution.states.host) {
+                AdapterState.UNAVAILABLE -> "UNAVAILABLE"
+                else -> "UNSUPPORTED"
             },
+            menu,
+            wireError(resolution, split),
+            adapterEvidence = resolution.evidence.wireName,
+            adapterStates = mapOf(
+                "host" to resolution.states.host.wireName,
+                "menu" to resolution.states.menu.wireName,
+                "execution" to resolution.states.execution.wireName,
+            ),
+            cacheState = resolution.cache.wireName,
         )
         val client = ChromeManagerClient(app, moduleApplicationInfo, initialStatus)
         client.start()
-        if (loader != null && supported) {
-            ChromeMenu.install(app, this, loader, { activity, storeId ->
+        val profile = resolution.profile
+        if (loader != null && resolution.states.menu == AdapterState.SUPPORTED && profile != null) {
+            ChromeMenu.install(app, this, loader, profile, { activity, storeId ->
                 ChromeExtensionPanel.show(activity, client, storeId)
             }, { client.enabledCount }) { state, error ->
                 record("menu_adapter", "state=${state.wireName};error=${error?.managerCode ?: "none"}")
                 client.report { it.copy(menu = state.wireName, lastError = error?.managerCode) }
             }
         }
+    }
+
+    /** Bounded logger: only enum names and counters, never exception text or host objects. */
+    private fun reportResolution(resolution: HostAdapterResolution) {
+        record(
+            "host_adapter",
+            "host=${resolution.states.host.wireName};menu=${resolution.states.menu.wireName};" +
+                "execution=${resolution.states.execution.wireName};evidence=${resolution.evidence.wireName};" +
+                "cache=${resolution.cache.wireName};error=${resolution.error.wireName}",
+        )
+    }
+
+    /**
+     * The manager accepts the resolver's bounded error set. Preserve the existing split failure
+     * distinction; NOT_INSTALLED itself is not a wire error.
+     */
+    private fun wireError(resolution: HostAdapterResolution, split: String): String? = when (resolution.error) {
+        ResolutionError.NONE -> null
+        ResolutionError.NOT_INSTALLED,
+        ResolutionError.SPLIT_MISSING -> if (split == "FAILED") "SPLIT_FAILED" else "SPLIT_MISSING"
+        else -> resolution.error.wireName
     }
 
     private fun observe(source: String, loader: ClassLoader) =

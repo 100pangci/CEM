@@ -51,8 +51,10 @@ jobs:
           node-version: '24'
       - name: Build, test Runtime with the local fixture Host, and lint
         run: ./gradlew --no-daemon --max-workers=1 --console=plain -Pkotlin.compiler.execution.strategy=in-process assembleDebug assembleDebugAndroidTest testDebugUnitTest lintDebug
-      - name: Test offline APK audit
-        run: python3 -I tools/test_apk_audit.py -v
+      - name: Test offline APK audit and adapter discovery
+        run: |
+          python3 -I tools/test_apk_audit.py -v
+          python3 -I tools/test_chrome_adapter.py -v
       - name: Collect Debug APKs and generated compatibility report
         uses: actions/upload-artifact@v4
         with:
@@ -94,9 +96,10 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
-      - name: Validate CDP fixture runner syntax
+      - name: Validate CDP fixtures and test JavaScript API bindings
         run: |
           node --check tests/desktop-cdp.mjs
           node --check tests/android-cdp-lab.mjs
+          node --test tests/content-api-test.mjs
       - name: Validate Android fixture runner syntax
-        run: python3 -I -m py_compile tests/android-host-lab.py tests/android-lifecycle-lab.py tests/android-manager-smoke.py
+        run: python3 -I -m py_compile tests/android-host-lab.py tests/android-lifecycle-lab.py tests/android-manager-smoke.py tests/android-adaptive-menu-smoke.py

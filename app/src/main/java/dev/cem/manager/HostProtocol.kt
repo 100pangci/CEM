@@ -25,6 +25,8 @@ internal object HostProtocol {
     const val REGISTER = "register"
     const val LIST = "list"
     const val ENABLE = "enable"
+    const val SET_GRANTS = "setGrants"
+    const val OPEN_PAGE = "openPage"
     const val STORE_START = "storeStart"
     const val STORE_PREVIEW = "storePreview"
     const val STORE_CONFIRM = "storeConfirm"
@@ -46,7 +48,25 @@ internal object HostProtocol {
     const val CHROME_KEY = "2b06490d2d24305c6a90dbf74cc42f50183d207d572f8079e5d92fb2c2a0cda1"
 }
 
-internal data class HostRow(val id: String, val name: String, val enabled: Boolean, val icon: Bitmap?, val revision: String)
+internal data class HostRow(
+    val id: String,
+    val name: String,
+    val enabled: Boolean,
+    val icon: Bitmap?,
+    val revision: String,
+    /** Manifest-declared popup/options pages, whether the current host policy allows them or not. */
+    val declaredPageKinds: Set<String> = emptySet(),
+    /** Page kinds currently allowed by the configured CEM page-host policy. */
+    val pageKinds: Set<String> = emptySet(),
+    /** API permissions this runtime can execute and the owner may grant. */
+    val executablePermissions: List<String> = emptyList(),
+    /** Optional permissions declared by the manifest; not grantable in this slice. */
+    val optionalPermissions: List<String> = emptyList(),
+    /** Declared permissions the runtime cannot execute. */
+    val unavailablePermissions: List<String> = emptyList(),
+    /** Executable permissions currently granted by the owner. */
+    val grantedPermissions: Set<String> = emptySet(),
+)
 
 internal data class HostStorePreview(
     val extensionId: String,

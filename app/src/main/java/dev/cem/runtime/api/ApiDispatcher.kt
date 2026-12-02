@@ -13,6 +13,16 @@ internal class ApiDispatcher<A>(routes: List<ApiRoute<A>>, private val hasGrant:
 
     fun registeredMethods(): Set<String> = routes.keys.toSet()
 
+    /**
+     * Methods that are both registered and currently permitted for [authority].
+     *
+     * The result is the only source a host may use to expose methods to extension
+     * JavaScript. A schema declaration alone is never enough.
+     */
+    fun registeredMethods(authority: A): Set<String> = routes.values.asSequence()
+        .filter { it.permission == null || hasGrant(authority, it.permission) }
+        .mapTo(linkedSetOf()) { it.method }
+
     fun <R> dispatch(authority: A, wire: String, reject: (String) -> R, apply: (A, ApiOperation<A>, JsonArray) -> R): R {
         if (wire.length > MAX_CHARS) return reject("LIMIT_EXCEEDED")
         if (StrictJsonPreScan.scan(wire, MAX_DEPTH) != JsonScanResult.Ok) return reject("MALFORMED_REQUEST")
@@ -48,5 +58,14 @@ internal fun interface ApiOperation<A> {
 
 internal sealed interface ApiResult {
     data class Value(val value: kotlinx.serialization.json.JsonElement) : ApiResult
-    data class StorageChanged(val changes: JsonObject) : ApiResult
+
+    /**
+     * A committed storage mutation. [areaName] is Chrome's `onChanged` area name ("local" or
+     * "session"); the owner must label the event and, for session, apply its access-level policy
+     * to each destination.
+     */
+    data class StorageChanged(
+        val changes: JsonObject,
+        val areaName: String = "local",
+    ) : ApiResult
 }

@@ -1,0 +1,6 @@
+# Pinned upstream C source/header bytes must survive Git checkout unchanged.
+# Their SHA-256 values are in UPSTREAM.json and checked by the offline verifier.
+quickjs-amalgam.c -text
+quickjs.h -text
+LICENSE text eol=lf
+UPSTREAM.json text eol=lf

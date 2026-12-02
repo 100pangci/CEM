@@ -1,0 +1,11 @@
+{
+  global:
+    JNI_OnLoad;
+    Java_dev_cem_runtime_worker_NativeWorkerEngine_nativeCreate;
+    Java_dev_cem_runtime_worker_NativeWorkerEngine_nativeStart;
+    Java_dev_cem_runtime_worker_NativeWorkerEngine_nativeDeliver;
+    Java_dev_cem_runtime_worker_NativeWorkerEngine_nativeTerminate;
+    Java_dev_cem_runtime_worker_NativeWorkerEngine_nativeRelease;
+  local:
+    *;
+};

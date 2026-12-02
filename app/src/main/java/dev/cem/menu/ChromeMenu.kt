@@ -3,6 +3,7 @@ package dev.cem.menu
 import android.app.Activity
 import android.app.Application
 import android.util.Log
+import dev.cem.host.discovery.AdapterProfile
 import io.github.libxposed.api.XposedInterface.ExceptionMode
 import io.github.libxposed.api.XposedInterface.HookHandle
 import io.github.libxposed.api.XposedModule
@@ -30,12 +31,13 @@ internal object ChromeMenu {
         app: Application,
         module: XposedModule,
         loader: ClassLoader,
+        profile: AdapterProfile,
         openPanel: (Activity, String?) -> Unit,
         enabledCount: () -> Int?,
         onStatus: (ChromeMenuStatus, ChromeMenuError?) -> Unit,
     ): Boolean {
         val sink = MenuStatusSink(onStatus)
-        when (ChromeMenuGate.check(app)) {
+        when (ChromeMenuGate.check(app, profile)) {
             MenuBuildGate.NOT_INSTALLED -> {
                 sink.report(ChromeMenuStatus.NOT_INSTALLED)
                 return false
@@ -48,7 +50,7 @@ internal object ChromeMenu {
         }
 
         val bindings = try {
-            Chrome158MenuBindings(loader)
+            Chrome158MenuBindings(loader, profile.menu)
         } catch (exception: Exception) {
             logMenuFailure(module, "binding_failure", exception)
             sink.report(ChromeMenuStatus.UNSUPPORTED, ChromeMenuError.BINDINGS)

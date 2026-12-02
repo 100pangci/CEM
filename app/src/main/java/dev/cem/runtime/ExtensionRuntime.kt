@@ -18,6 +18,8 @@ import dev.cem.runtime.api.ApiDispatcher
 import dev.cem.runtime.api.ApiOperation
 import dev.cem.runtime.api.ApiResult
 import dev.cem.runtime.api.ApiRoute
+import dev.cem.runtime.event.EventRouter
+import dev.cem.runtime.event.EventTarget
 import dev.cem.runtime.install.InstallException
 import dev.cem.runtime.install.InstallFailure
 import dev.cem.runtime.install.InstallationStore
@@ -25,16 +27,25 @@ import dev.cem.runtime.install.InstalledExtension
 import dev.cem.runtime.manifest.ContentScriptMatcher
 import dev.cem.runtime.manifest.ExtensionManifest
 import dev.cem.runtime.manifest.RunAt
+import dev.cem.runtime.messaging.MessageService
 import dev.cem.runtime.permissions.PermissionManager
+import dev.cem.runtime.platform.WorkerPlatform
 import dev.cem.runtime.resource.ResourceManager
 import dev.cem.runtime.resource.resourceSnapshot
 import dev.cem.runtime.storage.LocalStorage
 import dev.cem.runtime.storage.StoragePartition
 import dev.cem.runtime.storage.StorageQuotaExceededException
+import dev.cem.runtime.worker.WorkerDispatchRejection
+import dev.cem.runtime.worker.WorkerDispatchResult
+import dev.cem.runtime.worker.WorkerEvent
+import dev.cem.runtime.worker.WorkerRegistration
+import dev.cem.runtime.worker.WorkerSnapshot
 import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Path
+import java.util.IdentityHashMap
 import java.util.UUID
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -83,9 +94,29 @@ internal data class ApiMetadata(
     val version: String,
     val manifestText: String,
     val storageAllowed: Boolean,
+    /**
+     * Host-trusted list of dispatcher routes that are actually registered and permitted for this
+     * installation. Page JavaScript must not invent a method merely because its schema exists.
+     */
+    val registeredMethods: Set<String> = emptySet(),
+    /** Event names this runtime may currently deliver to the endpoint. */
+    val deliveredEvents: Set<String> = emptySet(),
 )
 internal data class ApiEvent(val destination: RuntimeEndpoint, val name: String, val arguments: JsonArray)
 internal data class ApiReply(val wire: JsonObject, val events: List<ApiEvent> = emptyList())
+
+/** Result of a host-requested `runtime.sendMessage` dispatch. */
+internal sealed interface RuntimeMessageSend {
+    /** The message was queued for every current listener; the reply arrives as an event. */
+    data class Queued(val requestToken: String) : RuntimeMessageSend
+    data class Rejected(val code: String) : RuntimeMessageSend
+}
+
+/** Result of opening a point-to-point Port between two bound extension contexts. */
+internal sealed interface RuntimePortOpen {
+    data class Opened(val portToken: String) : RuntimePortOpen
+    data class Rejected(val code: String) : RuntimePortOpen
+}
 
 /**
  * Single-owner extension runtime. This class has no browser hooks, sockets, or process access.
@@ -97,6 +128,7 @@ internal class ExtensionRuntime(
     private val storage: LocalStorage,
     verifiedTimings: Set<RunAt>,
     private val contexts: HostContextTable = HostContextTable(),
+    private val platform: WorkerPlatform = WorkerPlatform(),
 ) : AutoCloseable {
     private val timings = verifiedTimings.toSet()
     private val gate = RpcPermissionGate(contexts)
@@ -128,6 +160,15 @@ internal class ExtensionRuntime(
         liveExtension = { scope -> endpoints.any { (endpoint, active) -> active.scope == scope && isLive(endpoint) } },
         liveWebDocument = { false }, // A regular web principal requires an independent trusted adapter.
     )
+    private val events = EventRouter()
+    private val messages = MessageService(platform.nowMillis, ::isAuthorizedScope)
+    private val messageEndpoints = LinkedHashMap<RuntimeEndpoint, MessageService.Endpoint>()
+    private val requestTokens = IdentityHashMap<MessageService.Request, String>()
+    private val requestsByToken = HashMap<String, RequestToken>()
+    private val portTokens = IdentityHashMap<MessageService.Port, String>()
+    private val portsByToken = HashMap<String, PortToken>()
+    private val sessionProfiles = LinkedHashMap<TransportSessionId, MutableSet<ProfileKey>>()
+    private val observedProfiles = linkedSetOf<ProfileKey>()
     private var closed = false
 
     init {
@@ -162,6 +203,13 @@ internal class ExtensionRuntime(
     }
 
     /** Permission edits revoke the old endpoint authority; current documents are not replayed. */
+    @Synchronized
+    fun setGrantedPermissions(id: String, grants: Set<String>): InstalledExtension {
+        check(!closed)
+        return replace(registry.setGrantedPermissions(id, grants))
+    }
+
+    /** Convenience for the management UI: removes only the executable `storage` grant. */
     @Synchronized
     fun revokeStorage(id: String): InstalledExtension {
         check(!closed)
@@ -206,6 +254,7 @@ internal class ExtensionRuntime(
         if (documents.size >= MAX_DOCUMENTS) return null
         return RuntimeDocument().also { handle ->
             documents[handle] = ActiveDocument(observation, installed.values.filter { it.enabled }.map { it.identity })
+            observeProfile(observation.session, observation.profile)
         }
     }
 
@@ -269,6 +318,7 @@ internal class ExtensionRuntime(
         documents.filterValues { it.observation.session == session }.keys.toList().forEach(::closeDocument)
         permissions.revokeSession(session)
         contexts.revokeSession(session)
+        releaseSessionProfiles(session)
     }
 
     /** Called only after the adapter has identified the isolated execution context. */
@@ -296,6 +346,7 @@ internal class ExtensionRuntime(
 
     @Synchronized
     fun metadata(endpoint: RuntimeEndpoint): ApiMetadata? = endpoints[endpoint]?.takeIf { available(endpoint) }?.let {
+        val methods = dispatcher.registeredMethods(it)
         ApiMetadata(
             id = it.extension.identity.extensionId,
             installationId = it.extension.identity.installationId,
@@ -303,6 +354,8 @@ internal class ExtensionRuntime(
             version = it.extension.manifest.version.text,
             manifestText = it.extension.manifestJson.toString(),
             storageAllowed = it.storageAllowed,
+            registeredMethods = methods,
+            deliveredEvents = deliveredEvents(it, methods),
         )
     }
 
@@ -326,14 +379,238 @@ internal class ExtensionRuntime(
         }
     }
 
+    /**
+     * Registers or withdraws the caller's `runtime.onMessage` listener state.
+     *
+     * The host adapter must have bound this exact endpoint/context pair first. Listener state is
+     * intentionally per endpoint, not per installation: navigation and context replacement detach
+     * the old endpoint and therefore cannot keep delivering messages to dead script state.
+     */
+    @Synchronized
+    fun listenForMessages(endpoint: RuntimeEndpoint, context: RuntimeContext, world: World, enabled: Boolean): Boolean =
+        withActive(endpoint, context, world, { false }) { active ->
+            val peer = messagePeer(active) ?: return@withActive false
+            messages.listen(peer, enabled)
+        }
+
+    /** Registers or withdraws the caller's `runtime.onConnect` listener state. */
+    @Synchronized
+    fun listenForPorts(endpoint: RuntimeEndpoint, context: RuntimeContext, world: World, enabled: Boolean): Boolean =
+        withActive(endpoint, context, world, { false }) { active ->
+            val peer = messagePeer(active) ?: return@withActive false
+            messages.listenForPorts(peer, enabled)
+        }
+
+    /**
+     * Queues one `runtime.sendMessage` delivery for every live listener of the same installation
+     * in the same browser session and profile. The returned token is an opaque request handle; the
+     * eventual response is emitted as a later [drainRuntimeEvents] event.
+     */
+    @Synchronized
+    fun sendMessage(
+        endpoint: RuntimeEndpoint,
+        context: RuntimeContext,
+        world: World,
+        rawRequest: String,
+    ): RuntimeMessageSend = withActive(endpoint, context, world, { RuntimeMessageSend.Rejected(it) }) { active ->
+        val peer = messagePeer(active) ?: return@withActive RuntimeMessageSend.Rejected("MESSAGE_UNAVAILABLE")
+        when (val send = messages.send(peer, rawRequest)) {
+            is MessageService.Send.Queued -> RuntimeMessageSend.Queued(
+                requestToken(send.request, active.extension.permissions.installation),
+            )
+            is MessageService.Send.Rejected -> RuntimeMessageSend.Rejected(send.code)
+        }
+    }
+
+    /** Responds to a delivered message request. Only the receiver that saw it may respond. */
+    @Synchronized
+    fun respondToMessage(
+        endpoint: RuntimeEndpoint,
+        context: RuntimeContext,
+        world: World,
+        requestToken: String,
+        response: String,
+    ): Boolean = withActive(endpoint, context, world, { false }) { active ->
+        val peer = messageEndpoints[endpoint] ?: return@withActive false
+        val request = resolveRequest(requestToken, active.extension.permissions.installation)
+            ?: return@withActive false
+        messages.respond(peer, request, response)
+    }
+
+    /** Reports that a receiver will not answer a delivered message request. */
+    @Synchronized
+    fun messageWithoutResponse(
+        endpoint: RuntimeEndpoint,
+        context: RuntimeContext,
+        world: World,
+        requestToken: String,
+    ): Boolean = withActive(endpoint, context, world, { false }) { active ->
+        val peer = messageEndpoints[endpoint] ?: return@withActive false
+        val request = resolveRequest(requestToken, active.extension.permissions.installation)
+            ?: return@withActive false
+        messages.noResponse(peer, request)
+    }
+
+    /**
+     * Opens a point-to-point Port between two already-bound endpoints of the same installations
+     * in the same session/profile. The target endpoint handle is supplied by the trusted host; it
+     * is never derived from a page-supplied extension id or URL.
+     */
+    @Synchronized
+    fun connectPort(
+        origin: RuntimeEndpoint,
+        originContext: RuntimeContext,
+        world: World,
+        target: RuntimeEndpoint,
+        name: String,
+    ): RuntimePortOpen = withActive(origin, originContext, world, { RuntimePortOpen.Rejected(it) }) { source ->
+        val targetActive = endpoints[target]?.takeIf { it.authority != null && isLive(target) }
+            ?: return@withActive RuntimePortOpen.Rejected("ENDPOINT_UNKNOWN")
+        if (targetActive.scope.installation != source.scope.installation ||
+            targetActive.scope.session != source.scope.session ||
+            targetActive.scope.profile != source.scope.profile
+        ) return@withActive RuntimePortOpen.Rejected("INVALID_CONTEXT")
+        val sourcePeer = messagePeer(source) ?: return@withActive RuntimePortOpen.Rejected("MESSAGE_UNAVAILABLE")
+        val targetPeer = messagePeer(targetActive) ?: return@withActive RuntimePortOpen.Rejected("MESSAGE_UNAVAILABLE")
+        val port = messages.openPort(sourcePeer, targetPeer, name)
+            ?: return@withActive RuntimePortOpen.Rejected("PORT_REJECTED")
+        RuntimePortOpen.Opened(portToken(port, source.extension.permissions.installation))
+    }
+
+    /** Posts one message on a Port opened by this installation. */
+    @Synchronized
+    fun postPortMessage(
+        endpoint: RuntimeEndpoint,
+        context: RuntimeContext,
+        world: World,
+        portToken: String,
+        rawMessage: String,
+    ): Boolean = withActive(endpoint, context, world, { false }) { active ->
+        val peer = messageEndpoints[endpoint] ?: return@withActive false
+        val port = resolvePort(portToken, active.extension.permissions.installation) ?: return@withActive false
+        messages.post(peer, port, rawMessage)
+    }
+
+    /** Disconnects a Port opened by this installation. */
+    @Synchronized
+    fun disconnectPort(
+        endpoint: RuntimeEndpoint,
+        context: RuntimeContext,
+        world: World,
+        portToken: String,
+    ): Boolean = withActive(endpoint, context, world, { false }) { active ->
+        val peer = messageEndpoints[endpoint] ?: return@withActive false
+        val port = resolvePort(portToken, active.extension.permissions.installation) ?: return@withActive false
+        messages.disconnect(peer, port)
+    }
+
+    /**
+     * Drains pending asynchronous deliveries (message responses, incoming messages, Port events)
+     * for one bound endpoint. This is a non-charging read: host adapters may poll it frequently.
+     */
+    @Synchronized
+    fun drainRuntimeEvents(endpoint: RuntimeEndpoint, context: RuntimeContext, world: World): List<ApiEvent> {
+        val active = liveActive(endpoint, context, world) ?: return emptyList()
+        val peer = messageEndpoints[endpoint] ?: return emptyList()
+        return messages.drain(peer).mapNotNull { deliveryEvent(active, it) }
+    }
+
+    /**
+     * Routes one platform event to every live endpoint of the current installation revision.
+     *
+     * [permission], when present, is checked by the unified permission manager per endpoint. The
+     * event is never routed to a different installation or to an older generation.
+     */
+    @Synchronized
+    fun broadcastEvent(
+        extensionId: String,
+        name: String,
+        arguments: JsonArray,
+        permission: String?,
+    ): List<ApiEvent> {
+        if (closed) return emptyList()
+        val revision = installed[extensionId]?.takeIf { it.enabled } ?: return emptyList()
+        val targets = endpoints.entries.mapNotNull { (endpoint, active) ->
+            if (active.extension.identity != revision.identity ||
+                active.extension.generation != revision.generation
+            ) null else eventTarget(endpoint, active)
+        }
+        return events.broadcast(name, arguments, permission, targets)
+    }
+
+    /**
+     * Dispatches an event to the current background worker for one observed profile.
+     *
+     * The caller supplies only an extension id and a host-authenticated profile. The runtime
+     * resolves the current installation generation itself and fails closed when the extension is
+     * disabled, has no executable worker entry point, or the profile was never opened.
+     */
+    @Synchronized
+    fun dispatchBackgroundEvent(
+        extensionId: String,
+        profile: ProfileKey,
+        event: WorkerEvent,
+    ): WorkerDispatchResult {
+        if (closed) return WorkerDispatchResult.Rejected(WorkerDispatchRejection.MANAGER_CLOSED)
+        val revision = installed[extensionId]?.takeIf { it.enabled && it.workerEntryPoint != null }
+            ?: return WorkerDispatchResult.Rejected(WorkerDispatchRejection.NOT_REGISTERED)
+        if (profile.incognito || profile !in observedProfiles) {
+            return WorkerDispatchResult.Rejected(WorkerDispatchRejection.PROFILE_NOT_REGISTERED)
+        }
+        return platform.dispatch(revision.permissions.installation, profile, event)
+    }
+
+    @Synchronized
+    fun backgroundWorkerSnapshot(extensionId: String, profile: ProfileKey): WorkerSnapshot? {
+        val revision = installed[extensionId]?.takeIf { it.enabled && it.workerEntryPoint != null }
+            ?: return null
+        return platform.snapshot(revision.permissions.installation, profile)
+    }
+
+    /**
+     * Abandons all host-session state without forgetting installed extensions or storage.
+     *
+     * The provider calls this when the authenticated Chrome binder dies. A later host session can
+     * re-open documents and receive fresh leases; every old endpoint, message peer, tab grant and
+     * worker realm is gone.
+     */
+    @Synchronized
+    fun closeHostState() {
+        if (closed) return
+        sessionProfiles.keys.toList().forEach(::closeSession)
+        documents.values.map { it.observation.session }.distinct().forEach(::closeSession)
+        documents.clear()
+        endpoints.keys.toList().forEach(::dropEndpoint)
+        messageEndpoints.keys.toList().forEach { endpoint ->
+            messageEndpoints.remove(endpoint)?.let(messages::detach)
+        }
+        requestTokens.clear()
+        requestsByToken.clear()
+        portTokens.clear()
+        portsByToken.clear()
+        observedProfiles.clear()
+        sessionProfiles.clear()
+        permissions.clear()
+    }
+
     @Synchronized
     override fun close() {
         if (closed) return
         closed = true
         documents.clear()
-        endpoints.clear()
+        endpoints.keys.toList().forEach(::dropEndpoint)
+        messageEndpoints.keys.toList().forEach { endpoint ->
+            messageEndpoints.remove(endpoint)?.let(messages::detach)
+        }
         boundContexts.clear()
         permissions.clear()
+        requestTokens.clear()
+        requestsByToken.clear()
+        portTokens.clear()
+        portsByToken.clear()
+        observedProfiles.clear()
+        sessionProfiles.clear()
+        platform.close()
         contexts.close()
     }
 
@@ -342,19 +619,29 @@ internal class ExtensionRuntime(
         if (previous != null && previous.identity == extension.identity && previous.generation == extension.generation) {
             return extension
         }
-        installed[extension.id] = extension.runtimeRevision()
-        previous?.let {
-            permissions.revokeInstallation(it.permissions.installation)
-            revoke(it.identity)
+        val revision = extension.runtimeRevision()
+        installed[extension.id] = revision
+        if (previous != null) {
+            permissions.revokeInstallation(previous.permissions.installation)
+            revoke(previous.identity)
+            messages.revoke(previous.permissions.installation)
+            revokeMessageTokens(previous.permissions.installation)
+            undeployWorker(previous.permissions.installation)
         }
-        if (extension.enabled) check(contexts.registerInstallation(extension.identity))
+        if (revision.enabled) {
+            check(contexts.registerInstallation(extension.identity))
+            deployWorker(revision)
+        }
         return extension
     }
 
     // Retain parsed metadata only. A 64-entry registry must not retain 64 decompressed packages.
     private fun InstalledExtension.runtimeRevision(): Revision {
         val permissions = PermissionManager.Snapshot(InstallationRef(identity, generation), manifest.permissions, grantedPermissions)
-        return Revision(identity, generation, enabled, manifest, manifestJson, permissions)
+        return Revision(
+            identity, generation, enabled, manifest, manifestJson, permissions,
+            workerEntryPoint = platform.entryPoint(this),
+        )
     }
 
     private data class Revision(
@@ -364,6 +651,7 @@ internal class ExtensionRuntime(
         val manifest: ExtensionManifest,
         val manifestJson: JsonObject,
         val permissions: PermissionManager.Snapshot,
+        val workerEntryPoint: String?,
     )
 
     private fun revoke(identity: ExtensionInstallation) {
@@ -378,6 +666,7 @@ internal class ExtensionRuntime(
         endpoints[endpoint]?.let { it.authority == null || isLive(endpoint) } == true
 
     private fun dropEndpoint(endpoint: RuntimeEndpoint) {
+        messageEndpoints.remove(endpoint)?.let(messages::detach)
         endpoints.remove(endpoint)?.authority?.let {
             boundContexts.remove(it.context.uniqueInSession)
             contexts.revokeLease(it.lease.leaseId)
@@ -392,7 +681,7 @@ internal class ExtensionRuntime(
         return RuntimeEndpoint().also { endpoint ->
             document.endpoints[extension.identity] = endpoint
             endpoints[endpoint] = ActiveEndpoint(
-                binding, scope, extension, StoragePartition(observation.stableProfileId, extension.identity.extensionId),
+                endpoint, binding, scope, extension, StoragePartition(observation.stableProfileId, extension.identity.extensionId),
             )
         }
     }
@@ -423,11 +712,193 @@ internal class ExtensionRuntime(
     private fun changes(source: ActiveEndpoint, changes: JsonObject): ApiReply {
         if (changes.isEmpty()) return success()
         val args = JsonArray(listOf(changes, JsonPrimitive("local")))
-        return success().copy(events = endpoints.mapNotNull { (endpoint, target) ->
-            if (source.partition == target.partition && source.extension.identity == target.extension.identity &&
-                target.storageAllowed && isLive(endpoint)
-            ) ApiEvent(endpoint, "storage.onChanged", args) else null
-        })
+        val targets = endpoints.entries.mapNotNull { (endpoint, target) ->
+            if (source.partition != target.partition ||
+                source.extension.identity != target.extension.identity ||
+                source.extension.generation != target.extension.generation
+            ) null else eventTarget(endpoint, target)
+        }
+        return success().copy(events = events.broadcast("storage.onChanged", args, "storage", targets))
+    }
+
+    private fun eventTarget(endpoint: RuntimeEndpoint, active: ActiveEndpoint): EventTarget =
+        EventTarget(
+            endpoint = endpoint,
+            live = isLive(endpoint),
+            permits = { permission ->
+                permission == null || permissions.allowsApi(active.scope, active.extension.permissions, permission)
+            },
+        )
+
+    private fun deliveredEvents(active: ActiveEndpoint, registeredMethods: Set<String>): Set<String> = buildSet {
+        add("runtime.onMessage")
+        add("runtime.onMessageResponse")
+        add("runtime.onConnect")
+        add("runtime.onPortMessage")
+        add("runtime.onPortDisconnect")
+        if (active.storageAllowed) add("storage.onChanged")
+    }
+
+    private fun isAuthorizedScope(scope: ExecutionScope): Boolean {
+        if (scope.profile.incognito) return false
+        val revision = installed[scope.installation.installation.extensionId] ?: return false
+        return revision.enabled &&
+            revision.identity == scope.installation.installation &&
+            revision.generation == scope.installation.generation
+    }
+
+    private fun <T : Any> withActive(
+        endpoint: RuntimeEndpoint,
+        context: RuntimeContext,
+        world: World,
+        rejected: (String) -> T,
+        block: (ActiveEndpoint) -> T,
+    ): T {
+        val active = endpoints[endpoint] ?: return rejected("INVALID_CONTEXT")
+        val authority = active.authority?.takeIf { it.context == context } ?: return rejected("INVALID_CONTEXT")
+        return gate.withAuthorized(authority.lease.ingress(world), { rejected(it.name) }) { binding ->
+            if (binding.installation != active.extension.identity) rejected("INVALID_CONTEXT") else block(active)
+        }
+    }
+
+    private fun liveActive(endpoint: RuntimeEndpoint, context: RuntimeContext, world: World): ActiveEndpoint? {
+        val active = endpoints[endpoint] ?: return null
+        val authority = active.authority?.takeIf { it.context == context } ?: return null
+        return active.takeIf { gate.canDeliver(authority.lease.ingress(world)) }
+    }
+
+    private fun messagePeer(active: ActiveEndpoint): MessageService.Endpoint? =
+        messageEndpoints[active.endpoint] ?: messages.attach(active.scope, active.partition.profileId)?.also {
+            messageEndpoints[active.endpoint] = it
+        }
+
+    private fun requestToken(request: MessageService.Request, installation: InstallationRef): String =
+        requestTokens[request] ?: newToken().also { token ->
+            requestTokens[request] = token
+            requestsByToken[token] = RequestToken(request, installation)
+        }
+
+    private fun resolveRequest(token: String, installation: InstallationRef): MessageService.Request? =
+        canonicalToken(token)?.let(requestsByToken::get)?.takeIf { it.installation == installation }?.request
+
+    private fun portToken(port: MessageService.Port, installation: InstallationRef): String =
+        portTokens[port] ?: newToken().also { token ->
+            portTokens[port] = token
+            portsByToken[token] = PortToken(port, installation)
+        }
+
+    private fun resolvePort(token: String, installation: InstallationRef): MessageService.Port? =
+        canonicalToken(token)?.let(portsByToken::get)?.takeIf { it.installation == installation }?.port
+
+    private fun canonicalToken(value: String): String? = try {
+        if (value.length != 36) null else UUID.fromString(value).takeIf { it.toString() == value }?.toString()
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+
+    private fun newToken(): String = UUID.randomUUID().toString()
+
+    private fun revokeMessageTokens(installation: InstallationRef) {
+        requestsByToken.entries.filter { it.value.installation == installation }.map { it.key }.forEach { token ->
+            requestsByToken.remove(token)?.let { requestTokens.remove(it.request) }
+        }
+        portsByToken.entries.filter { it.value.installation == installation }.map { it.key }.forEach { token ->
+            portsByToken.remove(token)?.let { portTokens.remove(it.port) }
+        }
+    }
+
+    private fun deliveryEvent(active: ActiveEndpoint, delivery: MessageService.Delivery): ApiEvent? =
+        when (delivery) {
+            is MessageService.Delivery.Message -> {
+                val message = jsonElement(delivery.json) ?: return null
+                val token = requestTokens[delivery.request] ?: return null
+                ApiEvent(
+                    active.endpoint,
+                    EVENT_ON_MESSAGE,
+                    JsonArray(listOf(message, senderJson(delivery.sender), JsonPrimitive(token))),
+                )
+            }
+            is MessageService.Delivery.Response -> {
+                val token = requestTokens.remove(delivery.request) ?: return null
+                requestsByToken.remove(token)
+                ApiEvent(
+                    active.endpoint,
+                    EVENT_MESSAGE_RESPONSE,
+                    JsonArray(
+                        listOf(
+                            JsonPrimitive(token),
+                            delivery.json?.let(::jsonElement) ?: JsonNull,
+                            delivery.error?.let(::JsonPrimitive) ?: JsonNull,
+                        ),
+                    ),
+                )
+            }
+            is MessageService.Delivery.Connected -> {
+                val token = portTokens[delivery.port] ?: return null
+                ApiEvent(
+                    active.endpoint,
+                    EVENT_ON_CONNECT,
+                    JsonArray(listOf(JsonPrimitive(token), JsonPrimitive(delivery.name), senderJson(delivery.sender))),
+                )
+            }
+            is MessageService.Delivery.PortMessage -> {
+                val token = portTokens[delivery.port] ?: return null
+                val message = jsonElement(delivery.json) ?: return null
+                ApiEvent(active.endpoint, EVENT_PORT_MESSAGE, JsonArray(listOf(JsonPrimitive(token), message)))
+            }
+            is MessageService.Delivery.Disconnected -> {
+                val token = portTokens.remove(delivery.port) ?: return null
+                portsByToken.remove(token)
+                ApiEvent(active.endpoint, EVENT_PORT_DISCONNECT, JsonArray(listOf(JsonPrimitive(token))))
+            }
+        }
+
+    private fun jsonElement(text: String): JsonElement? = try {
+        Json.parseToJsonElement(text)
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+
+    private fun senderJson(sender: MessageService.Sender): JsonObject = buildJsonObject {
+        put("id", sender.extensionId)
+        put("frameId", sender.frameId)
+        put("documentId", sender.documentId)
+    }
+
+    private fun observeProfile(session: TransportSessionId, profile: ProfileKey) {
+        if (profile.incognito) return
+        observedProfiles += profile
+        sessionProfiles.getOrPut(session) { linkedSetOf() } += profile
+        deployWorkers(profile)
+    }
+
+    private fun deployWorkers(profile: ProfileKey) {
+        for (revision in installed.values) {
+            val entry = revision.workerEntryPoint ?: continue
+            if (!revision.enabled) continue
+            platform.register(WorkerRegistration(revision.permissions.installation, profile, entry))
+        }
+    }
+
+    private fun deployWorker(revision: Revision) {
+        val entry = revision.workerEntryPoint ?: return
+        if (!revision.enabled) return
+        for (profile in observedProfiles) {
+            platform.register(WorkerRegistration(revision.permissions.installation, profile, entry))
+        }
+    }
+
+    private fun undeployWorker(installation: InstallationRef) {
+        for (profile in observedProfiles) platform.unregister(installation, profile)
+    }
+
+    private fun releaseSessionProfiles(session: TransportSessionId) {
+        val profiles = sessionProfiles.remove(session) ?: return
+        for (profile in profiles) {
+            if (sessionProfiles.values.any { profile in it }) continue
+            observedProfiles.remove(profile)
+            platform.unregisterProfile(profile)
+        }
     }
 
     private class ActiveDocument(val observation: DocumentObservation, initial: List<ExtensionInstallation>) {
@@ -436,9 +907,13 @@ internal class ExtensionRuntime(
         val endpoints = mutableMapOf<ExtensionInstallation, RuntimeEndpoint>()
     }
 
+    private data class RequestToken(val request: MessageService.Request, val installation: InstallationRef)
+    private data class PortToken(val port: MessageService.Port, val installation: InstallationRef)
+
     private data class Authority(val context: RuntimeContext, val lease: LeaseHandle)
 
     private inner class ActiveEndpoint(
+        val endpoint: RuntimeEndpoint,
         val binding: LeaseBinding,
         val scope: ExecutionScope,
         val extension: Revision,
@@ -452,6 +927,11 @@ internal class ExtensionRuntime(
         const val MAX_DOCUMENTS = 1024
         const val MAX_PHASE_SCRIPT_BYTES = 256L * 1024
         const val MAX_URL_CHARS = 8192
+        const val EVENT_ON_MESSAGE = "runtime.onMessage"
+        const val EVENT_MESSAGE_RESPONSE = "runtime.onMessageResponse"
+        const val EVENT_ON_CONNECT = "runtime.onConnect"
+        const val EVENT_PORT_MESSAGE = "runtime.onPortMessage"
+        const val EVENT_PORT_DISCONNECT = "runtime.onPortDisconnect"
         fun failure(code: String) = ApiReply(buildJsonObject { put("error", code) })
         fun success(value: JsonElement = JsonNull) = ApiReply(buildJsonObject { put("value", value) })
         fun LeaseHandle.ingress(world: World) = HostIngress(

@@ -43,6 +43,8 @@
 ## Host 与 IPC 契约
 
 - Host Adapter 输出可信身份和生命周期事件，并暴露按能力划分的 `ExecutionBackend`、`ResourceBackend`、`RequestBackend`、`WorkerExecutionBackend` 或 `ExtensionPageBackend`。
+- 适配器解析以完整构建身份（包、版本名/码、签名证书、ABI、SDK、Split 加载器）为键，并分别报告 `host`、`menu`、`execution` 三个状态。`adapterEvidence` 只表示锚点证据等级（`VERIFIED`/`AUDITED`/`NONE`），`cacheState` 只表示本次解析的 `MISS`/`HIT`/`BYPASS`；三者不得互相推导。
+- 原生执行状态当前只能是 `GATED` 或 `UNAVAILABLE`。宿主结构或菜单结构匹配不构成执行许可，执行许可仍由 Capability Registry 和独立验收决定。
 - Backend 方法必须携带上述不可伪造的内部身份对象；跨进程编码采用受限 schema，解码端依据认证会话重建身份，不信任调用方字段。
 - CDP Transport 只提供传输与协议能力。只有已授权且经 Host 建立 Target/Document 归属的调用方才可使用，CDP 不自动获得普通扩展权限。
 - Manager IPC 只负责控制面；网页/扩展 Runtime IPC 是独立权限边界。二者不混用身份或传输授权。

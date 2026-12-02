@@ -69,6 +69,27 @@ internal object ChromeWebStore {
                 metadata.disconnect()
             }
         }
+        return openOffer(offer, installedVersion, connection)
+    }
+
+    /**
+     * Completes a validated offer after the version comparison. Kept separate
+     * from XML parsing so the download, monotonic-version and integrity rules
+     * can be exercised on a plain JVM; official update2 XML parsing is covered
+     * by the device smoke test.
+     */
+    internal fun openOffer(
+        offer: Offer,
+        installedVersion: String?,
+        connection: (URL) -> HttpsURLConnection,
+    ): InputStream {
+        val current = installedVersion ?: "0"
+        if (!version.matches(current) || !version.matches(offer.version) ||
+            !sha256.matches(offer.sha256) ||
+            offer.size !in 13..InstallLimits().maxArchiveBytes ||
+            !isHttps(offer.url, DOWNLOAD) || offer.url.rawQuery != null || offer.url.rawFragment != null ||
+            !packagePath.matches(offer.url.rawPath) || offer.url.rawPath.length > 2048
+        ) throw unavailable()
         if (installedVersion != null) {
             val compare = compareVersions(offer.version, installedVersion)
             if (compare == 0) throw noUpdate()
@@ -103,7 +124,31 @@ internal object ChromeWebStore {
         setRequestProperty("Accept-Encoding", "identity")
     }
 
-    private data class Offer(val url: URI, val sha256: String, val size: Long, val version: String)
+    internal data class Offer(val url: URI, val sha256: String, val size: Long, val version: String)
+
+    /**
+     * Validates the untrusted updatecheck attributes that select a package.
+     * Exposed for plain-JVM tests; the XML shape itself is covered by the
+     * device smoke test.
+     */
+    internal fun requireOffer(
+        codebase: String?,
+        hash: String?,
+        size: String?,
+        versionText: String?,
+    ): Offer = try {
+        val url = URI(codebase ?: throw unavailable())
+        val digest = hash?.takeIf(sha256::matches) ?: throw unavailable()
+        val bytes = size?.toLongOrNull()?.takeIf { it in 13..InstallLimits().maxArchiveBytes }
+            ?: throw unavailable()
+        val release = versionText?.takeIf(version::matches) ?: throw unavailable()
+        if (!isHttps(url, DOWNLOAD) || url.rawQuery != null || url.rawFragment != null ||
+            !packagePath.matches(url.rawPath) || url.rawPath.length > 2048
+        ) throw unavailable()
+        Offer(url, digest, bytes, release)
+    } catch (_: java.net.URISyntaxException) {
+        throw unavailable()
+    }
 
     private fun parseOffer(body: ByteArray, id: String): Offer {
         try {
@@ -138,15 +183,12 @@ internal object ChromeWebStore {
                                 val status = attribute("status")
                                 if (status == "noupdate" || status == "no_update") continue
                                 if (status != "ok") throw unavailable()
-                                val url = attribute("codebase")?.let { URI(it) } ?: throw unavailable()
-                                val hash = attribute("hash_sha256")?.takeIf(sha256::matches) ?: throw unavailable()
-                                val size = attribute("size")?.toLongOrNull()?.takeIf { it in 13..InstallLimits().maxArchiveBytes }
-                                    ?: throw unavailable()
-                                val ver = attribute("version")?.takeIf(version::matches) ?: throw unavailable()
-                                if (!isHttps(url, DOWNLOAD) || url.rawQuery != null || url.rawFragment != null ||
-                                    !packagePath.matches(url.rawPath) || url.rawPath.length > 2048
-                                ) throw unavailable()
-                                result = Offer(url, hash, size, ver)
+                                result = requireOffer(
+                                    attribute("codebase"),
+                                    attribute("hash_sha256"),
+                                    attribute("size"),
+                                    attribute("version"),
+                                )
                             }
                             parser.depth == 2 && parser.name == "daystart" -> Unit
                             else -> throw unavailable()

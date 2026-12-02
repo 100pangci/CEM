@@ -159,6 +159,20 @@ internal fun HostStatusCard(
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Text(
+                    text = stringResource(R.string.host_adapter_evidence, host.adapterEvidence),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    text = stringResource(R.string.host_binding_cache, host.cacheState),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                host.adapterStates.toSortedMap().forEach { (adapter, state) ->
+                    Text(
+                        text = stringResource(R.string.host_adapter_component, adapter, state),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Text(
                     text = stringResource(R.string.host_menu, host.menu),
                     style = MaterialTheme.typography.bodyMedium,
                 )

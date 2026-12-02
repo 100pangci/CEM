@@ -38,6 +38,7 @@ class InstallationSmoke : Instrumentation() {
     private var fetchPublic = false
     private var auditStoreTargets = false
     private var compareNetwork = false
+    private var verifyPages = false
     private var publicCrxBase64: String? = null
 
     override fun onCreate(arguments: Bundle?) {
@@ -45,6 +46,7 @@ class InstallationSmoke : Instrumentation() {
         fetchPublic = arguments?.getString("fetchPublic") == "true"
         auditStoreTargets = arguments?.getString("auditStoreTargets") == "true"
         compareNetwork = arguments?.getString("compareNetwork") == "true"
+        verifyPages = arguments?.getString("verifyPages") == "true"
         publicCrxBase64 = arguments?.getString("publicCrxBase64")
         start()
     }
@@ -61,6 +63,12 @@ class InstallationSmoke : Instrumentation() {
             checkLocalInstall()
             log.appendLine("localSignedCrxPreviewCommitReloadTamper=PASSED")
             log.appendLine("localSignedCrxLocalizedDisplay=PASSED")
+            WorkerSmoke.run()
+            log.appendLine("quickJsWorkerIsolationPromiseTimerAndEvent=PASSED")
+            if (verifyPages) {
+                ExtensionPageSmoke.run(this)
+                log.appendLine("webViewFixturePopupOptionsHtmlCssAndJavaScript=PASSED")
+            }
             if (compareNetwork) compareAppNetwork(log)
             if (auditStoreTargets) auditStoreTargets(log)
             if (fetchPublic) checkPublicOffer(log)

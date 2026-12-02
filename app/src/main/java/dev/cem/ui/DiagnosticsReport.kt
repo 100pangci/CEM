@@ -27,6 +27,9 @@ internal data class DiagnosticHost(
     val adapter: String,
     val menu: String,
     val lastError: String?,
+    val adapterEvidence: String = "NONE",
+    val cacheState: String = "BYPASS",
+    val adapterStates: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -91,6 +94,11 @@ internal object DiagnosticsReport {
                     put("chromeVersionCode", host.chromeVersionCode)
                     put("split", host.split)
                     put("adapter", host.adapter)
+                    put("adapterEvidence", host.adapterEvidence)
+                    put("bindingCache", host.cacheState)
+                    putJsonObject("adapterStates") {
+                        host.adapterStates.toSortedMap().forEach { (kind, status) -> put(kind, status) }
+                    }
                     put("menu", host.menu)
                     if (host.lastError == null) {
                         put("lastError", JsonNull)

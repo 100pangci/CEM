@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -23,6 +24,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.cem.manager.HostStatus
 import dev.cem.manager.ManagedExtension
+import dev.cem.runtime.install.crx.StoreUpdateRunSummary
 import dev.cem.ui.ChromeInstallInfo
 import dev.cem.probe.R
 import dev.cem.ui.components.BulletLine
@@ -36,6 +38,9 @@ internal fun DiagnosticsScreen(
     chrome: ChromeInstallInfo,
     extensions: List<ManagedExtension>,
     repositoryError: String?,
+    autoUpdates: Boolean,
+    updateResult: StoreUpdateRunSummary?,
+    onAutoUpdates: (Boolean) -> Unit,
     exporting: Boolean,
     exportFeedback: String?,
     onExport: () -> Unit,
@@ -90,6 +95,23 @@ internal fun DiagnosticsScreen(
                             MaterialTheme.colorScheme.error
                         },
                     )
+                }
+            }
+            item {
+                SectionCard(title = stringResource(R.string.store_auto_title)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(stringResource(R.string.store_auto_toggle), modifier = Modifier.weight(1f))
+                        Switch(checked = autoUpdates, onCheckedChange = onAutoUpdates)
+                    }
+                    Text(stringResource(R.string.store_auto_note), style = MaterialTheme.typography.bodySmall)
+                    updateResult?.let { result ->
+                        Text(stringResource(R.string.store_auto_result, result.checked, result.updated,
+                            result.needsApproval, result.failed), style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             }
             item {

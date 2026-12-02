@@ -23,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -49,6 +50,7 @@ import dev.cem.manager.HostStatus
 import dev.cem.manager.ManagedExtension
 import dev.cem.probe.R
 import dev.cem.runtime.install.InstallSource
+import dev.cem.runtime.pages.ExtensionPageKind
 import dev.cem.ui.SharedTextDraft
 import dev.cem.ui.StoreReference
 import dev.cem.ui.components.ExtensionAvatar
@@ -68,10 +70,11 @@ internal fun ExtensionsScreen(
     onPrepareStore: (String, String?) -> Unit,
     onToggle: (ManagedExtension, Boolean) -> Unit,
     onUpdate: (ManagedExtension) -> Unit,
-    onRevoke: (ManagedExtension) -> Unit,
+    onPermissions: (ManagedExtension, Set<String>) -> Unit,
+    onOpenPage: (ManagedExtension, ExtensionPageKind) -> Unit,
     onUninstall: (ManagedExtension) -> Unit,
 ) {
-    var revokeTarget by remember { mutableStateOf<ManagedExtension?>(null) }
+    var permissionTarget by remember { mutableStateOf<ManagedExtension?>(null) }
     var uninstallTarget by remember { mutableStateOf<ManagedExtension?>(null) }
 
     var storeDialogOpen by rememberSaveable { mutableStateOf(false) }
@@ -151,7 +154,8 @@ internal fun ExtensionsScreen(
                                 onUpdate(extension)
                             }
                         },
-                        onRevoke = { revokeTarget = extension },
+                        onPermissions = { permissionTarget = extension },
+                        onOpenPage = { kind -> onOpenPage(extension, kind) },
                         onUninstall = { uninstallTarget = extension },
                     )
                 }
@@ -159,25 +163,41 @@ internal fun ExtensionsScreen(
         }
     }
 
-    revokeTarget?.let { extension ->
+    permissionTarget?.let { extension ->
+        val choices = extension.executablePermissions.sorted()
+        var selected by remember(extension.revision) { mutableStateOf(extension.grantedPermissions intersect choices.toSet()) }
         AlertDialog(
-            onDismissRequest = { revokeTarget = null },
-            title = { Text(stringResource(R.string.dialog_revoke_title)) },
-            text = { Text(stringResource(R.string.dialog_revoke_body, extension.name)) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        revokeTarget = null
-                        onRevoke(extension)
-                    },
-                ) {
-                    Text(stringResource(R.string.dialog_revoke_confirm))
+            onDismissRequest = { permissionTarget = null },
+            title = { Text(stringResource(R.string.extension_manage_permissions, extension.name)) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(stringResource(R.string.extension_permission_notice))
+                    choices.forEach { permission ->
+                        val checked = permission in selected
+                        Row(
+                            modifier = Modifier.fillMaxWidth().toggleable(checked, role = Role.Checkbox) {
+                                selected = if (it) selected + permission else selected - permission
+                            }.padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(checked = checked, onCheckedChange = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(permission)
+                        }
+                    }
                 }
             },
+            confirmButton = {
+                TextButton(
+                    enabled = selected != extension.grantedPermissions,
+                    onClick = {
+                        permissionTarget = null
+                        onPermissions(extension, selected)
+                    },
+                ) { Text(stringResource(R.string.extension_save_permissions)) }
+            },
             dismissButton = {
-                TextButton(onClick = { revokeTarget = null }) {
-                    Text(stringResource(R.string.dialog_cancel))
-                }
+                TextButton(onClick = { permissionTarget = null }) { Text(stringResource(R.string.dialog_cancel)) }
             },
         )
     }
@@ -424,7 +444,8 @@ private fun ExtensionCard(
     busy: Boolean,
     onToggle: (Boolean) -> Unit,
     onUpdate: () -> Unit,
-    onRevoke: () -> Unit,
+    onPermissions: () -> Unit,
+    onOpenPage: (ExtensionPageKind) -> Unit,
     onUninstall: () -> Unit,
 ) {
     var expanded by rememberSaveable(extension.id) { mutableStateOf(false) }
@@ -523,9 +544,19 @@ private fun ExtensionCard(
                     ),
                 )
             }
-            if (storageGranted) {
-                TextButton(onClick = onRevoke, enabled = !busy) {
-                    Text(stringResource(R.string.extension_revoke_permissions))
+            if (extension.executablePermissions.isNotEmpty()) {
+                TextButton(onClick = onPermissions, enabled = !busy) {
+                    Text(stringResource(R.string.extension_configure_permissions))
+                }
+            }
+            if (extension.enabled) {
+                for (kind in extension.pageKinds.sortedBy { it.ordinal }) {
+                    TextButton(onClick = { onOpenPage(kind) }, enabled = !busy) {
+                        Text(stringResource(when (kind) {
+                            ExtensionPageKind.POPUP -> R.string.extension_open_popup
+                            ExtensionPageKind.OPTIONS -> R.string.extension_open_options
+                        }))
+                    }
                 }
             }
             TextButton(
@@ -566,6 +597,16 @@ private fun ExtensionCard(
                 title = stringResource(R.string.extension_permissions_requested),
                 values = extension.requestedPermissions.sorted(),
                 emptyText = stringResource(R.string.extension_permissions_none),
+            )
+            if (extension.unavailablePermissions.isNotEmpty()) TagSection(
+                title = stringResource(R.string.extension_permissions_unavailable),
+                values = extension.unavailablePermissions,
+                emptyText = "",
+            )
+            if (extension.optionalPermissions.isNotEmpty()) TagSection(
+                title = stringResource(R.string.extension_permissions_optional),
+                values = extension.optionalPermissions,
+                emptyText = "",
             )
             if (extension.declaredHosts.isNotEmpty()) TagSection(
                 title = stringResource(R.string.extension_declared_hosts), values = extension.declaredHosts, emptyText = "",

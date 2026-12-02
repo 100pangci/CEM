@@ -1,7 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">CEM Extension Manager</string>
-    <string name="app_phase">Phase 2 · Chrome Web Store installs</string>
+    <string name="app_phase">Phase 3.1 · Platform and host integration</string>
+    <string name="host_adapter_evidence">Adapter evidence: %1$s</string>
+    <string name="host_binding_cache">Binding cache: %1$s</string>
+    <string name="host_adapter_component">%1$s: %2$s</string>
+    <string name="extension_configure_permissions">Permissions</string>
+    <string name="extension_manage_permissions">Permissions for “%1$s”</string>
+    <string name="extension_permission_notice">Only the permissions listed here can be changed. This does not enable unsupported permissions or site access. Existing execution contexts will be invalidated.</string>
+    <string name="extension_save_permissions">Save permissions</string>
+    <string name="extension_permissions_saved">Updated permissions for “%1$s”.</string>
+    <string name="extension_permissions_unavailable">Declared but unavailable</string>
+    <string name="extension_permissions_optional">Declared optional permissions</string>
+    <string name="extension_open_popup">Open popup</string>
+    <string name="extension_open_options">Open options</string>
+    <string name="store_auto_title">Chrome Web Store updates</string>
+    <string name="store_auto_toggle">Automatically check and install eligible updates</string>
+    <string name="store_auto_note">Off by default. If enabled, CEM checks signed store extensions daily on an unmetered connection. New permissions, sites, or script match scopes require manual confirmation.</string>
+    <string name="store_auto_result">Last check: %1$d checked, %2$d updated, %3$d need approval, %4$d failed.</string>
 
     <string name="nav_home">Home</string>
     <string name="nav_extensions">Extensions</string>

@@ -2,6 +2,7 @@ package dev.cem.manager
 
 import android.app.Activity
 import android.app.Application
+import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
@@ -109,10 +110,19 @@ internal class ChromeManagerClient(
                 rows.size != minOf(HostProtocol.PAGE_SIZE, total - offset)
             ) throw ManagerFailure("IPC_RESPONSE")
             result += rows.map { row ->
+                val declaredPageKinds = row.boundedStrings("declaredPageKinds", PAGE_KINDS)
+                val pageKinds = row.boundedStrings("pageKinds", PAGE_KINDS)
+                if (!declaredPageKinds.containsAll(pageKinds)) throw ManagerFailure("IPC_RESPONSE")
                 HostRow(
                     row.getString("id")?.takeIf(InstallPaths::isExtensionId) ?: throw ManagerFailure("IPC_RESPONSE"),
                     row.getString("name")?.take(75) ?: throw ManagerFailure("IPC_RESPONSE"), row.getBoolean("enabled"),
                     row.getParcelable<Bitmap>("icon"), row.getString("revision") ?: throw ManagerFailure("IPC_RESPONSE"),
+                    pageKinds = pageKinds.toSet(),
+                    declaredPageKinds = declaredPageKinds.toSet(),
+                    executablePermissions = row.boundedStrings("executablePermissions"),
+                    optionalPermissions = row.boundedStrings("optionalPermissions"),
+                    unavailablePermissions = row.boundedStrings("unavailablePermissions"),
+                    grantedPermissions = row.boundedStrings("grantedPermissions").toSet(),
                 )
             }
             if (result.size == total) {
@@ -131,6 +141,54 @@ internal class ChromeManagerClient(
             putBoolean("enabled", enabled)
         })
         Unit
+    }
+
+    /**
+     * Replaces the owner-granted executable permissions for one row.
+     *
+     * The caller must pass a subset of [HostRow.executablePermissions]; the provider re-checks the
+     * installation revision and the store re-validates the subset. A change revokes old runtime
+     * leases, so the panel must re-list afterwards.
+     */
+    suspend fun setGrantedPermissions(row: HostRow, grants: Set<String>) {
+        if (grants.size > PERMISSION_LIST_LIMIT ||
+            grants.any { it.length !in 1..PERMISSION_CHARS } ||
+            !row.executablePermissions.containsAll(grants)
+        ) throw ManagerFailure("INVALID_ARGUMENTS")
+        transact { call ->
+            register(call)
+            call(HostProtocol.SET_GRANTS, Bundle().apply {
+                putString("id", row.id)
+                putString("revision", row.revision)
+                putStringArrayList("grants", ArrayList(grants.sorted()))
+            })
+            Unit
+        }
+    }
+
+    /**
+     * Requests one typed extension page launch for [row].
+     *
+     * The manager validates the row revision and manifest declaration, allocates a one-time page
+     * token and returns an immutable one-shot [PendingIntent] targeting CEM's non-exported
+     * [dev.cem.runtime.pages.android.ExtensionPageActivity]. The caller must only `send()` it once;
+     * a second send fails with [PendingIntent.CanceledException]. Opening a page never grants an API
+     * permission or an execution lease.
+     */
+    suspend fun openExtensionPage(row: HostRow, kind: String): PendingIntent {
+        if (kind !in PAGE_KINDS) throw ManagerFailure("PAGE_NOT_DECLARED")
+        if (kind !in row.pageKinds) {
+            throw ManagerFailure(if (kind in row.declaredPageKinds) "PAGE_HOST_DISABLED" else "PAGE_NOT_DECLARED")
+        }
+        val payload = transact { call ->
+            register(call)
+            call(HostProtocol.OPEN_PAGE, Bundle().apply {
+                putString("id", row.id)
+                putString("revision", row.revision)
+                putString("kind", kind)
+            })
+        }
+        return payload.getParcelable<PendingIntent>("launch") ?: throw ManagerFailure("IPC_RESPONSE")
     }
 
     suspend fun openRuntimeDocument(
@@ -177,6 +235,14 @@ internal class ChromeManagerClient(
             val paths = row.getStringArrayList("paths") ?: throw ManagerFailure("IPC_RESPONSE")
             val texts = row.getStringArrayList("scripts") ?: throw ManagerFailure("IPC_RESPONSE")
             if (paths.isEmpty() || paths.size != texts.size || paths.size > 64) throw ManagerFailure("IPC_RESPONSE")
+            val methods = row.getStringArrayList("methods")?.takeIf { values ->
+                values.size <= MAX_METHODS &&
+                    values.all { name -> name != null && name.length in 1..MAX_WIRE_NAME && name.none(Char::isISOControl) }
+            }.orEmpty()
+            val events = row.getStringArrayList("events")?.takeIf { values ->
+                values.size <= MAX_EVENTS &&
+                    values.all { name -> name != null && name.length in 1..MAX_WIRE_NAME && name.none(Char::isISOControl) }
+            }.orEmpty()
             val files = paths.indices.map { index ->
                 val path = paths[index].takeIf { it.length in 1..4096 } ?: throw ManagerFailure("IPC_RESPONSE")
                 val text = texts[index].takeIf { it.length <= 256 * 1024 } ?: throw ManagerFailure("IPC_RESPONSE")
@@ -184,7 +250,11 @@ internal class ChromeManagerClient(
                 if (scriptsBytes[0] > 256 * 1024) throw ManagerFailure("IPC_RESPONSE")
                 ExecutionScript(path, text)
             }
-            ExecutionBatch(endpoint, id, installation, generation, version, manifest, row.getBoolean("storageAllowed"), files)
+            ExecutionBatch(
+                endpoint, id, installation, generation, version, manifest, row.getBoolean("storageAllowed"), files,
+                registeredMethods = methods.distinct(),
+                deliveredEvents = events.distinct(),
+            )
         }
         val decodedUnavailable = unavailable.map { row ->
             val id = row.getString("id")?.takeIf(InstallPaths::isExtensionId) ?: throw ManagerFailure("IPC_RESPONSE")
@@ -275,6 +345,21 @@ internal class ChromeManagerClient(
             ?: throw ManagerFailure("IPC_RESPONSE")
     }
 
+    /** Optional bounded string list; unknown page-kind wire names fail the whole catalog read. */
+    private fun Bundle.boundedStrings(
+        key: String,
+        allowed: Set<String>? = null,
+        limit: Int = PERMISSION_LIST_LIMIT,
+        maxChars: Int = MAX_PERMISSION_CHARS,
+    ): List<String> {
+        if (!containsKey(key)) return emptyList()
+        val values = getStringArrayList(key) ?: throw ManagerFailure("IPC_RESPONSE")
+        if (values.size > limit || values.any { it.length !in 1..maxChars } ||
+            (allowed != null && values.any { it !in allowed })
+        ) throw ManagerFailure("IPC_RESPONSE")
+        return values
+    }
+
     private suspend fun readStorePreview(request: String): Bundle = transact { call ->
         call(HostProtocol.STORE_PREVIEW, storeRequest(request))
     }
@@ -303,6 +388,13 @@ internal class ChromeManagerClient(
             putString("adapter", report.adapter)
             putString("menu", report.menu)
             putString("error", report.lastError)
+            putString("adapterEvidence", report.adapterEvidence)
+            putString("cacheState", report.cacheState)
+            if (report.adapterStates.keys == ADAPTER_STATE_KEYS) {
+                putBundle("adapterStates", Bundle().apply {
+                    ADAPTER_STATE_KEYS.forEach { key -> putString(key, report.adapterStates.getValue(key)) }
+                })
+            }
         })
         enabledCount = response.getInt("enabled", -1).takeIf { it in 0..ManagerRepository.MAX_INSTALLS }
     }
@@ -341,6 +433,14 @@ internal class ChromeManagerClient(
     override fun onActivityDestroyed(activity: Activity) = Unit
 
     private companion object {
+        const val MAX_METHODS = 128
+        const val MAX_EVENTS = 64
+        const val MAX_WIRE_NAME = 128
+        const val PERMISSION_LIST_LIMIT = 64
+        const val PERMISSION_CHARS = 64
+        const val MAX_PERMISSION_CHARS = 1_024
+        val PAGE_KINDS = setOf("popup", "options")
+        val ADAPTER_STATE_KEYS = setOf("host", "menu", "execution")
         val CODE = Regex("[A-Z0-9_:]+")
         val RUNTIME_TOKEN = Regex("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
     }

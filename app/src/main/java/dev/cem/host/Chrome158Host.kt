@@ -4,6 +4,8 @@ import android.app.Application
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import dev.cem.host.discovery.HostAdapterCatalog
+import dev.cem.host.discovery.HostAnchorProfile
 import io.github.libxposed.api.XposedInterface.ExceptionMode
 import io.github.libxposed.api.XposedInterface.HookHandle
 import io.github.libxposed.api.XposedModule
@@ -230,16 +232,17 @@ internal class Chrome158Host private constructor(
             app: Application,
             module: XposedModule,
             loader: ClassLoader,
+            profile: HostAnchorProfile,
             token: String,
             report: (String, String) -> Unit,
             observe: (HostObservation) -> Unit,
         ) {
             require(token.matches(Regex("[0-9a-f]{32}")))
-            if (!Chrome158Bindings.supports(app)) {
+            if (app.packageName != HostAdapterCatalog.PACKAGE) {
                 report("host_lab", "result=unsupported_build")
                 return
             }
-            Chrome158Host(Chrome158Bindings(loader), module, token, report, observe).start()
+            Chrome158Host(Chrome158Bindings(loader, profile), module, token, report, observe).start()
         }
     }
 }

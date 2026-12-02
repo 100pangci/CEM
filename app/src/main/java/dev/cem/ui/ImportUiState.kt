@@ -49,5 +49,6 @@ internal fun isStoreUpToDateCode(code: String?): Boolean =
 
 internal sealed interface UiEvent {
     data class Message(val text: String) : UiEvent
+    data class OpenExtensionPage(val token: String) : UiEvent
     data object ShowExtensions : UiEvent
 }

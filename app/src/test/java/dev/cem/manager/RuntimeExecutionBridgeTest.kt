@@ -12,6 +12,7 @@ import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
@@ -206,6 +207,72 @@ class RuntimeExecutionBridgeTest {
                 bridge.dispatch(endpoint, UUID.randomUUID().toString(), "{}")
             }
             assertEquals("ENDPOINT_UNKNOWN", failure.code)
+        } finally {
+            bridge.close()
+            runtime.close()
+        }
+    }
+
+    @Test
+    fun bridgeRelaysMessagesPortsAndRuntimeEventsThroughOpaqueHandles() {
+        val runtime = newRuntime()
+        val bridge = RuntimeExecutionBridge(runtime) { _ -> profile }
+        try {
+            val extension = runtime.installZip(fixtureZip(), setOf("storage"))
+            runtime.setEnabled(extension.id, true)
+            val first = newIdentity()
+            val second = Identity(
+                first.session,
+                first.profile,
+                UUID.randomUUID().toString(),
+                UUID.randomUUID().toString(),
+            )
+            bridge.openDocument(first.session, first.profile, first.frame, first.document, "http://localhost/first.html", true, false)
+            bridge.openDocument(second.session, second.profile, second.frame, second.document, "http://localhost/second.html", true, false)
+            val firstPhase = bridge.phase(first.session, first.profile, first.frame, first.document, RunAt.DOCUMENT_IDLE.wireName)
+            val secondPhase = bridge.phase(second.session, second.profile, second.frame, second.document, RunAt.DOCUMENT_IDLE.wireName)
+            val firstEndpoint = firstPhase.batches.single().endpoint
+            val secondEndpoint = secondPhase.batches.single().endpoint
+            assertTrue("storage.local.get" in firstPhase.batches.single().registeredMethods)
+            assertTrue("runtime.onMessage" in firstPhase.batches.single().deliveredEvents)
+            val firstContext = UUID.randomUUID().toString()
+            val secondContext = UUID.randomUUID().toString()
+            assertTrue(bridge.bind(firstEndpoint, firstContext))
+            assertTrue(bridge.bind(secondEndpoint, secondContext))
+
+            assertTrue(bridge.listenForMessages(firstEndpoint, firstContext, true))
+            assertTrue(bridge.listenForMessages(secondEndpoint, secondContext, true))
+            val queued = bridge.sendMessage(firstEndpoint, firstContext, """{"hello":true}""")
+                as ExecutionMessageSend.Queued
+            assertTrue(bridge.drainEvents(firstEndpoint, firstContext).isEmpty())
+            val incoming = bridge.drainEvents(secondEndpoint, secondContext).single()
+            assertEquals("runtime.onMessage", incoming.name)
+            assertEquals(secondEndpoint, incoming.endpoint)
+            val incomingArgs = Json.parseToJsonElement(incoming.arguments).jsonArray
+            assertEquals("""{"hello":true}""", incomingArgs[0].toString())
+            assertEquals(queued.requestToken, incomingArgs[2].jsonPrimitive.content)
+
+            assertTrue(bridge.respondToMessage(secondEndpoint, secondContext, queued.requestToken, """{"ok":true}"""))
+            val response = bridge.drainEvents(firstEndpoint, firstContext).single()
+            assertEquals("runtime.onMessageResponse", response.name)
+            val responseArgs = Json.parseToJsonElement(response.arguments).jsonArray
+            assertEquals(queued.requestToken, responseArgs[0].jsonPrimitive.content)
+            assertEquals("""{"ok":true}""", responseArgs[1].toString())
+
+            assertTrue(bridge.listenForPorts(secondEndpoint, secondContext, true))
+            val port = bridge.connectPort(firstEndpoint, firstContext, secondEndpoint, "sync") as ExecutionPortOpen.Opened
+            val connected = bridge.drainEvents(secondEndpoint, secondContext).single()
+            assertEquals("runtime.onConnect", connected.name)
+            assertEquals(port.portToken, Json.parseToJsonElement(connected.arguments).jsonArray[0].jsonPrimitive.content)
+            assertTrue(bridge.postPortMessage(firstEndpoint, firstContext, port.portToken, """{"n":2}"""))
+            val portMessage = bridge.drainEvents(secondEndpoint, secondContext).single()
+            assertEquals("runtime.onPortMessage", portMessage.name)
+            assertTrue(bridge.disconnectPort(firstEndpoint, firstContext, port.portToken))
+            assertEquals("runtime.onPortDisconnect", bridge.drainEvents(secondEndpoint, secondContext).single().name)
+
+            // No verified worker backend is configured in production; a host event must not
+            // fabricate a running worker or an accepted delivery.
+            assertEquals("NOT_REGISTERED", bridge.backgroundEvent(extension.id, first.profile, "wake", "{}"))
         } finally {
             bridge.close()
             runtime.close()

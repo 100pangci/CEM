@@ -5,6 +5,7 @@ import dev.cem.contract.FrameKey
 import dev.cem.contract.ProfileKey
 import dev.cem.contract.TransportSessionId
 import dev.cem.contract.World
+import dev.cem.runtime.ApiEvent
 import dev.cem.runtime.ApiReply
 import dev.cem.runtime.ExtensionRuntime
 import dev.cem.runtime.RuntimeContext
@@ -28,12 +29,25 @@ internal data class ExecutionBatch(
     val manifestText: String,
     val storageAllowed: Boolean,
     val scripts: List<ExecutionScript>,
+    val registeredMethods: List<String> = emptyList(),
+    val deliveredEvents: List<String> = emptyList(),
 )
 
 internal data class ExecutionTimingGap(val extensionId: String, val scriptIndex: Int, val timing: String)
 internal data class ExecutionPhase(val batches: List<ExecutionBatch>, val unavailable: List<ExecutionTimingGap>)
 internal data class ExecutionEvent(val endpoint: String, val name: String, val arguments: String)
 internal data class ExecutionReply(val wire: String, val events: List<ExecutionEvent>)
+
+/** Host-visible result of a message request. [requestToken] is opaque and bound to one install. */
+internal sealed interface ExecutionMessageSend {
+    data class Queued(val requestToken: String) : ExecutionMessageSend
+    data class Rejected(val code: String) : ExecutionMessageSend
+}
+
+internal sealed interface ExecutionPortOpen {
+    data class Opened(val portToken: String) : ExecutionPortOpen
+    data class Rejected(val code: String) : ExecutionPortOpen
+}
 
 /**
  * Narrow manager-side RPC facade. It never accepts paths, CDP methods, expressions or extension
@@ -168,6 +182,8 @@ internal class RuntimeExecutionBridge(
                 manifestText = metadata.manifestText,
                 storageAllowed = metadata.storageAllowed,
                 scripts = scripts,
+                registeredMethods = metadata.registeredMethods.sorted(),
+                deliveredEvents = metadata.deliveredEvents.sorted(),
             )
         }
         return ExecutionPhase(batches, timingGaps)
@@ -196,16 +212,143 @@ internal class RuntimeExecutionBridge(
     @Synchronized
     fun dispatch(endpointToken: String, contextToken: String, rawRequest: String): ExecutionReply {
         checkOpen()
-        val active = endpoints[endpointToken] ?: throw RuntimeExecutionFailure("ENDPOINT_UNKNOWN")
-        if (active.contextToken != contextToken) throw RuntimeExecutionFailure("CONTEXT_UNKNOWN")
+        val active = requireActive(endpointToken, contextToken)
         val context = active.context ?: throw RuntimeExecutionFailure("CONTEXT_UNKNOWN")
         val reply: ApiReply = runtime.dispatch(active.endpoint, context, World.ISOLATED, rawRequest)
-        val events = reply.events.mapNotNull { event ->
-            val target = endpointsByRuntime[event.destination] ?: return@mapNotNull null
-            if (target.contextToken == null) return@mapNotNull null
-            ExecutionEvent(target.token, event.name, event.arguments.toString())
+        return ExecutionReply(reply.wire.toString(), toExecutionEvents(reply.events))
+    }
+
+    /**
+     * Drains asynchronous runtime deliveries for one bound endpoint: message responses, incoming
+     * `runtime.onMessage` events and Port events. The host polls this on its event loop.
+     */
+    @Synchronized
+    fun drainEvents(endpointToken: String, contextToken: String): List<ExecutionEvent> {
+        checkOpen()
+        val active = requireActive(endpointToken, contextToken)
+        val context = active.context ?: throw RuntimeExecutionFailure("CONTEXT_UNKNOWN")
+        return toExecutionEvents(runtime.drainRuntimeEvents(active.endpoint, context, World.ISOLATED))
+    }
+
+    @Synchronized
+    fun listenForMessages(endpointToken: String, contextToken: String, enabled: Boolean): Boolean {
+        checkOpen()
+        val active = requireActive(endpointToken, contextToken)
+        val context = active.context ?: throw RuntimeExecutionFailure("CONTEXT_UNKNOWN")
+        return runtime.listenForMessages(active.endpoint, context, World.ISOLATED, enabled)
+    }
+
+    @Synchronized
+    fun listenForPorts(endpointToken: String, contextToken: String, enabled: Boolean): Boolean {
+        checkOpen()
+        val active = requireActive(endpointToken, contextToken)
+        val context = active.context ?: throw RuntimeExecutionFailure("CONTEXT_UNKNOWN")
+        return runtime.listenForPorts(active.endpoint, context, World.ISOLATED, enabled)
+    }
+
+    @Synchronized
+    fun sendMessage(endpointToken: String, contextToken: String, request: String): ExecutionMessageSend {
+        checkOpen()
+        val active = requireActive(endpointToken, contextToken)
+        val context = active.context ?: throw RuntimeExecutionFailure("CONTEXT_UNKNOWN")
+        return when (val result = runtime.sendMessage(active.endpoint, context, World.ISOLATED, request)) {
+            is dev.cem.runtime.RuntimeMessageSend.Queued -> ExecutionMessageSend.Queued(result.requestToken)
+            is dev.cem.runtime.RuntimeMessageSend.Rejected -> ExecutionMessageSend.Rejected(result.code)
         }
-        return ExecutionReply(reply.wire.toString(), events)
+    }
+
+    @Synchronized
+    fun respondToMessage(
+        endpointToken: String,
+        contextToken: String,
+        requestToken: String,
+        response: String,
+    ): Boolean {
+        checkOpen()
+        val active = requireActive(endpointToken, contextToken)
+        val context = active.context ?: throw RuntimeExecutionFailure("CONTEXT_UNKNOWN")
+        return runtime.respondToMessage(active.endpoint, context, World.ISOLATED, requestToken, response)
+    }
+
+    @Synchronized
+    fun messageWithoutResponse(endpointToken: String, contextToken: String, requestToken: String): Boolean {
+        checkOpen()
+        val active = requireActive(endpointToken, contextToken)
+        val context = active.context ?: throw RuntimeExecutionFailure("CONTEXT_UNKNOWN")
+        return runtime.messageWithoutResponse(active.endpoint, context, World.ISOLATED, requestToken)
+    }
+
+    @Synchronized
+    fun connectPort(
+        originToken: String,
+        contextToken: String,
+        targetToken: String,
+        name: String,
+    ): ExecutionPortOpen {
+        checkOpen()
+        val origin = requireActive(originToken, contextToken)
+        val context = origin.context ?: throw RuntimeExecutionFailure("CONTEXT_UNKNOWN")
+        val target = endpoints[targetToken] ?: throw RuntimeExecutionFailure("ENDPOINT_UNKNOWN")
+        return when (
+            val result = runtime.connectPort(origin.endpoint, context, World.ISOLATED, target.endpoint, name)
+        ) {
+            is dev.cem.runtime.RuntimePortOpen.Opened -> ExecutionPortOpen.Opened(result.portToken)
+            is dev.cem.runtime.RuntimePortOpen.Rejected -> ExecutionPortOpen.Rejected(result.code)
+        }
+    }
+
+    @Synchronized
+    fun postPortMessage(
+        endpointToken: String,
+        contextToken: String,
+        portToken: String,
+        message: String,
+    ): Boolean {
+        checkOpen()
+        val active = requireActive(endpointToken, contextToken)
+        val context = active.context ?: throw RuntimeExecutionFailure("CONTEXT_UNKNOWN")
+        return runtime.postPortMessage(active.endpoint, context, World.ISOLATED, portToken, message)
+    }
+
+    @Synchronized
+    fun disconnectPort(endpointToken: String, contextToken: String, portToken: String): Boolean {
+        checkOpen()
+        val active = requireActive(endpointToken, contextToken)
+        val context = active.context ?: throw RuntimeExecutionFailure("CONTEXT_UNKNOWN")
+        return runtime.disconnectPort(active.endpoint, context, World.ISOLATED, portToken)
+    }
+
+    /**
+     * Dispatches a host-observed browser event to the current background worker. Only the
+     * extension id and host-authenticated profile cross this boundary; the runtime resolves the
+     * installation generation itself and fails closed when no worker is registered.
+     */
+    @Synchronized
+    fun backgroundEvent(extensionId: String, profileValue: String, name: String, payload: String): String {
+        checkOpen()
+        val profile = ProfileKey(profileValue)
+        return when (
+            val result = runtime.dispatchBackgroundEvent(
+                extensionId,
+                profile,
+                dev.cem.runtime.worker.WorkerEvent(name, payload),
+            )
+        ) {
+            is dev.cem.runtime.worker.WorkerDispatchResult.Accepted -> "ACCEPTED"
+            is dev.cem.runtime.worker.WorkerDispatchResult.Rejected -> result.reason.name
+        }
+    }
+
+    private fun requireActive(endpointToken: String, contextToken: String): ActiveEndpoint {
+        val active = endpoints[endpointToken] ?: throw RuntimeExecutionFailure("ENDPOINT_UNKNOWN")
+        if (active.contextToken != contextToken) throw RuntimeExecutionFailure("CONTEXT_UNKNOWN")
+        return active
+    }
+
+    private fun toExecutionEvents(events: List<ApiEvent>): List<ExecutionEvent> = events.mapNotNull { event ->
+        val target = endpointsByRuntime[event.destination] ?: return@mapNotNull null
+        if (target.contextToken == null) return@mapNotNull null
+        ExecutionEvent(target.token, event.name, event.arguments.toString())
     }
 
     @Synchronized

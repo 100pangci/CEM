@@ -1,0 +1,33 @@
+{
+  "project": "quickjs-ng",
+  "version": "v0.18.0",
+  "tag": "v0.18.0",
+  "commit": "d7215b0ad3fc2c562e8317fd9bca058fd4863804",
+  "release_asset": {
+    "url": "https://github.com/quickjs-ng/quickjs/releases/download/v0.18.0/quickjs-amalgam.zip",
+    "sha256": "6c05066a6b62b483e2ba0f83d7a16688c6958182b214bfd693529434cef84a9e",
+    "bytes": 571908
+  },
+  "license": {
+    "local_path": "native/worker/vendor/quickjs/LICENSE",
+    "source_url": "https://raw.githubusercontent.com/quickjs-ng/quickjs/d7215b0ad3fc2c562e8317fd9bca058fd4863804/LICENSE",
+    "sha256": "96f73f9d2a16c21a36b418f06073be26e7d6d5e7c1bc99756b21a4f2c74ef171",
+    "bytes": 1212,
+    "spdx": "MIT"
+  },
+  "files": [
+    {
+      "local_path": "native/worker/vendor/quickjs/quickjs-amalgam.c",
+      "asset_path": "quickjs-amalgam.c",
+      "sha256": "c58c7ee45ac100e89add606aa5a35ddd7648d8252835c5389b9439c9c9fcfc24",
+      "bytes": 3052357
+    },
+    {
+      "local_path": "native/worker/vendor/quickjs/quickjs.h",
+      "asset_path": "quickjs.h",
+      "sha256": "6d3879c856551653a1c64fabe52d6d07dc84e97bac3df45848df626702fc30de",
+      "bytes": 69016
+    }
+  ],
+  "notes": "The release-published amalgamation is vendored unchanged. It is compiled without QJS_BUILD_LIBC, so quickjs-libc, std, os, bignum modules and the qjs shell are not built or exposed. The license is copied from the pinned tag commit."
+}

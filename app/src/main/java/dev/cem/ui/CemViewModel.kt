@@ -8,8 +8,12 @@ import androidx.lifecycle.viewModelScope
 import dev.cem.manager.HostStatus
 import dev.cem.manager.ImportPreview
 import dev.cem.manager.ManagedExtension
+import dev.cem.manager.ManagerFailure
 import dev.cem.manager.ManagerRepository
+import dev.cem.manager.StoreUpdateSchedule
 import dev.cem.manager.managerErrorCode
+import dev.cem.runtime.pages.ExtensionPageKind
+import dev.cem.runtime.pages.ExtensionPageOpenResult
 import dev.cem.probe.BuildConfig
 import dev.cem.probe.R
 import dev.cem.runtime.install.nativebridge.ExtensionIdNative
@@ -50,6 +54,11 @@ internal class CemViewModel(application: Application) : AndroidViewModel(applica
     private val mutableChrome = MutableStateFlow(queryChromeInstall(application.packageManager))
     val chrome: StateFlow<ChromeInstallInfo> = mutableChrome.asStateFlow()
 
+    private val mutableAutoUpdates = MutableStateFlow(StoreUpdateSchedule.enabled(app))
+    val autoUpdates = mutableAutoUpdates.asStateFlow()
+    private val mutableUpdateResult = MutableStateFlow(StoreUpdateSchedule.lastResult(app))
+    val updateResult = mutableUpdateResult.asStateFlow()
+
     private val mutableExporting = MutableStateFlow(false)
     val exporting: StateFlow<Boolean> = mutableExporting.asStateFlow()
 
@@ -69,6 +78,7 @@ internal class CemViewModel(application: Application) : AndroidViewModel(applica
 
     fun refreshAll() {
         mutableChrome.value = queryChromeInstall(app.packageManager)
+        mutableUpdateResult.value = StoreUpdateSchedule.lastResult(app)
         viewModelScope.launch {
             try {
                 repository.refresh()
@@ -265,10 +275,28 @@ internal class CemViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
-    fun revokeStorage(extension: ManagedExtension) {
+    fun updatePermissions(extension: ManagedExtension, grants: Set<String>) {
         launchAction(extension.id) {
-            repository.revokeStorage(extension.id, extension.revision)
-            app.getString(R.string.extension_revoked_toast, extension.name)
+            repository.setGrantedPermissions(extension.id, grants, extension.revision)
+            app.getString(R.string.extension_permissions_saved, extension.name)
+        }
+    }
+
+    fun openPage(extension: ManagedExtension, kind: ExtensionPageKind) {
+        launchAction(extension.id) {
+            when (val result = repository.openExtensionPage(extension.id, kind, extension.revision)) {
+                is ExtensionPageOpenResult.Started -> mutableEvents.emit(UiEvent.OpenExtensionPage(result.launch.token))
+                is ExtensionPageOpenResult.Rejected -> throw ManagerFailure(result.reason.wireName)
+            }
+            null
+        }
+    }
+
+    fun setAutoUpdates(enabled: Boolean) {
+        launchAction("store-update-schedule") {
+            StoreUpdateSchedule.setEnabled(app, enabled)
+            mutableAutoUpdates.value = StoreUpdateSchedule.enabled(app)
+            null
         }
     }
 
@@ -356,6 +384,9 @@ internal class CemViewModel(application: Application) : AndroidViewModel(applica
                     adapter = it.adapter,
                     menu = it.menu,
                     lastError = it.lastError,
+                    adapterEvidence = it.adapterEvidence,
+                    cacheState = it.cacheState,
+                    adapterStates = it.adapterStates,
                 )
             },
             chrome = mutableChrome.value,

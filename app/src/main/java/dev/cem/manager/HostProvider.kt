@@ -3,6 +3,7 @@ package dev.cem.manager
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.pm.PackageManager
+import android.app.PendingIntent
 import android.database.Cursor
 import android.net.Uri
 import android.os.Binder
@@ -13,6 +14,10 @@ import android.os.RemoteException
 import dev.cem.contract.CapabilityRequirement
 import dev.cem.contract.HostCapability
 import dev.cem.runtime.install.InstallPaths
+import dev.cem.runtime.pages.ExtensionPageKind
+import dev.cem.runtime.pages.ExtensionPageOpenResult
+import dev.cem.runtime.pages.android.ExtensionPageActivity
+import java.security.MessageDigest
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
@@ -69,9 +74,19 @@ class HostProvider : ContentProvider() {
                 if (api !in 102..65_535 || split !in SPLIT_CODES || adapter !in ADAPTER_CODES ||
                     menu !in MENU_CODES || lastError != null && lastError !in ERROR_CODES
                 ) return failure("IPC_STATUS")
+                val adapterEvidence = extras.getString("adapterEvidence") ?: EVIDENCE_NONE
+                val cacheState = extras.getString("cacheState") ?: CACHE_BYPASS
+                if (adapterEvidence !in EVIDENCE_CODES || cacheState !in CACHE_CODES) {
+                    return failure("IPC_STATUS")
+                }
+                val adapterStates = adapterStates(extras.getBundle("adapterStates"), requireNotNull(adapter))
+                    ?: return failure("IPC_STATUS")
                 val status = HostStatus(
                     api, info.versionName.orEmpty().take(64), info.longVersionCode,
                     requireNotNull(split), requireNotNull(adapter), requireNotNull(menu), lastError,
+                    adapterEvidence = adapterEvidence,
+                    adapterStates = adapterStates,
+                    cacheState = cacheState,
                 )
                 if (!sessions.register(uid, pid, token, status, ::linkDeath)) return failure("IPC_SESSION")
                 val enabled = repo.enabledCountIfLoaded()
@@ -114,6 +129,30 @@ class HostProvider : ContentProvider() {
                                     putBoolean("enabled", row.enabled)
                                     putString("revision", row.revision)
                                     putParcelable("icon", row.icon)
+                                    putStringArrayList(
+                                        "declaredPageKinds",
+                                        ArrayList(row.declaredPageKinds.map { it.wireName }.sorted()),
+                                    )
+                                    putStringArrayList(
+                                        "pageKinds",
+                                        ArrayList(row.pageKinds.map { it.wireName }.sorted()),
+                                    )
+                                    putStringArrayList(
+                                        "grantedPermissions",
+                                        ArrayList(row.grantedPermissions.sorted()),
+                                    )
+                                    putStringArrayList(
+                                        "executablePermissions",
+                                        ArrayList(row.executablePermissions.sorted()),
+                                    )
+                                    putStringArrayList(
+                                        "optionalPermissions",
+                                        ArrayList(row.optionalPermissions.sorted()),
+                                    )
+                                    putStringArrayList(
+                                        "unavailablePermissions",
+                                        ArrayList(row.unavailablePermissions.sorted()),
+                                    )
                                 }
                             })
                             success().apply {
@@ -134,6 +173,48 @@ class HostProvider : ContentProvider() {
                         withTimeoutOrNull(CALL_BUDGET_MS) {
                             repo.setEnabled(id, enabled, revision)
                             success()
+                        } ?: failure("IPC_TIMEOUT")
+                    }
+                }
+                HostProtocol.SET_GRANTS -> {
+                    val id = extras.getString("id")?.takeIf(InstallPaths::isExtensionId)
+                    val revision = extras.getString("revision")?.takeIf { it.length in 34..52 && REVISION.matches(it) }
+                    val grants = extras.getStringArrayList("grants")?.takeIf { values ->
+                        values.size <= PERMISSION_LIST_LIMIT && values.all { it.length in 1..PERMISSION_CHARS }
+                    }
+                    if (id == null || revision == null || grants == null) failure("IPC_SCHEMA")
+                    else runBlocking {
+                        withTimeoutOrNull(CALL_BUDGET_MS) {
+                            repo.setGrantedPermissions(id, grants.toSet(), revision)
+                            success()
+                        } ?: failure("IPC_TIMEOUT")
+                    }
+                }
+                HostProtocol.OPEN_PAGE -> {
+                    val id = extras.getString("id")?.takeIf(InstallPaths::isExtensionId)
+                    val revision = extras.getString("revision")?.takeIf { it.length in 34..52 && REVISION.matches(it) }
+                    val kind = extras.getString("kind")?.let { wire ->
+                        ExtensionPageKind.entries.firstOrNull { it.wireName == wire }
+                    }
+                    if (id == null || revision == null || kind == null) failure("IPC_SCHEMA")
+                    else runBlocking {
+                        withTimeoutOrNull(CALL_BUDGET_MS) {
+                            when (val opened = repo.openExtensionPage(id, kind, revision)) {
+                                is ExtensionPageOpenResult.Started -> {
+                                    // The manager process creates the PendingIntent, so Chrome never
+                                    // names a component: it can only fire this one-shot launch once.
+                                    val context = requireNotNull(context)
+                                    val launch = PendingIntent.getActivity(
+                                        context,
+                                        0,
+                                        ExtensionPageActivity.createIntent(context, opened.launch.token)
+                                            .setData(Uri.parse("cem-page://${pageLaunchIdentity(opened.launch.token)}")),
+                                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT,
+                                    )
+                                    success().apply { putParcelable("launch", launch) }
+                                }
+                                is ExtensionPageOpenResult.Rejected -> failure(opened.reason.wireName)
+                            }
                         } ?: failure("IPC_TIMEOUT")
                     }
                 }
@@ -218,6 +299,8 @@ class HostProvider : ContentProvider() {
                                         putBoolean("storageAllowed", batch.storageAllowed)
                                         putStringArrayList("paths", ArrayList(batch.scripts.map { it.path }))
                                         putStringArrayList("scripts", ArrayList(batch.scripts.map { it.text }))
+                                        putStringArrayList("methods", ArrayList(batch.registeredMethods.take(MAX_METHODS)))
+                                        putStringArrayList("events", ArrayList(batch.deliveredEvents.take(MAX_EVENTS)))
                                     }
                                 }))
                                 putParcelableArrayList("unavailable", ArrayList(phase.unavailable.map { gap ->
@@ -289,6 +372,11 @@ class HostProvider : ContentProvider() {
         }
     }
 
+    private fun pageLaunchIdentity(token: String): String =
+        MessageDigest.getInstance("SHA-256").digest(token.toByteArray(Charsets.US_ASCII)).joinToString("") {
+            "%02x".format(it.toInt() and 0xff)
+        }
+
     private fun capabilityFailure(scenario: String, vararg capabilities: HostCapability): Bundle? {
         val decision = repo.capabilityDecision(capabilities.map { CapabilityRequirement(it, scenario) })
         if (decision.allowed) return null
@@ -303,6 +391,33 @@ class HostProvider : ContentProvider() {
 
     private fun uuidField(extras: Bundle, key: String): String? =
         extras.getString(key)?.takeIf { it.length == 36 && UUID_VALUE.matches(it) }
+
+    /**
+     * Strict decode of the resolver's independent adapter states. When the probe does not send
+     * them (older builds), the manager reports the existing adapter code as the host state and
+     * fails closed for menu/execution rather than inferring one from the other.
+     */
+    private fun adapterStates(bundle: Bundle?, adapter: String): Map<String, String>? {
+        if (bundle == null) {
+            return linkedMapOf(
+                "host" to when (adapter) {
+                    "CHROME_158" -> "SUPPORTED"
+                    "UNSUPPORTED" -> "UNSUPPORTED"
+                    else -> "UNAVAILABLE"
+                },
+                "menu" to "UNAVAILABLE",
+                "execution" to "GATED",
+            )
+        }
+        if (bundle.keySet() != ADAPTER_STATE_KEYS) return null
+        val host = bundle.getString("host") ?: return null
+        val menu = bundle.getString("menu") ?: return null
+        val execution = bundle.getString("execution") ?: return null
+        if (host !in ADAPTER_HOST_STATES || menu !in ADAPTER_HOST_STATES ||
+            execution !in EXECUTION_STATES
+        ) return null
+        return linkedMapOf("host" to host, "menu" to menu, "execution" to execution)
+    }
 
     private fun storeCall(method: String, owner: IBinder, extras: Bundle): Bundle {
         val request = extras.getString("request")?.takeIf { it.length == 36 && REQUEST_ID.matches(it) }
@@ -390,12 +505,26 @@ class HostProvider : ContentProvider() {
 
     private companion object {
         const val CALL_BUDGET_MS = 4_000L
+        const val MAX_METHODS = 128
+        const val MAX_EVENTS = 64
+        const val PERMISSION_LIST_LIMIT = 64
+        const val PERMISSION_CHARS = 64
+        const val EVIDENCE_NONE = "NONE"
+        const val CACHE_BYPASS = "BYPASS"
         val REVISION = Regex("[0-9a-f]{32}:[1-9][0-9]{0,18}")
         val REQUEST_ID = Regex("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
         val UUID_VALUE = REQUEST_ID
         val SPLIT_CODES = setOf("AVAILABLE", "MISSING", "FAILED")
         val ADAPTER_CODES = setOf("CHROME_158", "UNSUPPORTED", "UNAVAILABLE")
         val MENU_CODES = setOf("NOT_INSTALLED", "ARMED", "INSERTED", "CLICKED", "UNSUPPORTED", "FAILED", "ID_CONFLICT")
-        val ERROR_CODES = setOf("SPLIT_MISSING", "SPLIT_FAILED", "UNKNOWN_CHROME_BUILD", "MENU_BINDINGS", "MENU_HOOK", "MENU_ID_CONFLICT")
+        val EVIDENCE_CODES = setOf("VERIFIED", "AUDITED", "NONE")
+        val CACHE_CODES = setOf("MISS", "HIT", "BYPASS")
+        val ADAPTER_HOST_STATES = setOf("SUPPORTED", "UNSUPPORTED", "UNAVAILABLE")
+        val EXECUTION_STATES = setOf("GATED", "UNAVAILABLE")
+        val ADAPTER_STATE_KEYS = setOf("host", "menu", "execution")
+        val ERROR_CODES = setOf(
+            "SPLIT_MISSING", "SPLIT_FAILED", "UNKNOWN_CHROME_BUILD", "MENU_BINDINGS", "MENU_HOOK", "MENU_ID_CONFLICT",
+            "SIGNER_MISMATCH", "ABI_MISMATCH", "SDK_MISMATCH", "HOST_BINDINGS", "READER_FAILED",
+        )
     }
 }

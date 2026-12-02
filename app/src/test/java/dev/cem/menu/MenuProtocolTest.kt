@@ -71,19 +71,27 @@ class MenuProtocolTest {
     }
 
     @Test
-    fun onlyTheAuditedBuildIsAccepted() {
+    fun bothAuditedBuildsAreAccepted() {
         assertTrue(
             supportsTestedBuild(
                 ChromeMenuGate.PACKAGE,
-                ChromeMenuGate.VERSION,
-                ChromeMenuGate.VERSION_CODE,
+                "158.0.8127.42",
+                812704204L,
                 signerMatches = true,
             ),
         )
-        assertFalse(supportsTestedBuild("com.example", ChromeMenuGate.VERSION, ChromeMenuGate.VERSION_CODE, true))
-        assertFalse(supportsTestedBuild(ChromeMenuGate.PACKAGE, "159.0.0.0", ChromeMenuGate.VERSION_CODE, true))
-        assertFalse(supportsTestedBuild(ChromeMenuGate.PACKAGE, ChromeMenuGate.VERSION, ChromeMenuGate.VERSION_CODE + 1, true))
-        assertFalse(supportsTestedBuild(ChromeMenuGate.PACKAGE, ChromeMenuGate.VERSION, ChromeMenuGate.VERSION_CODE, false))
-        assertFalse(supportsTestedBuild(ChromeMenuGate.PACKAGE, null, ChromeMenuGate.VERSION_CODE, true))
+        assertTrue(
+            supportsTestedBuild(
+                ChromeMenuGate.PACKAGE,
+                "158.0.8127.107",
+                812710704L,
+                signerMatches = true,
+            ),
+        )
+        assertFalse(supportsTestedBuild("com.example", "158.0.8127.42", 812704204L, true))
+        assertFalse(supportsTestedBuild(ChromeMenuGate.PACKAGE, "159.0.0.0", 812704204L, true))
+        assertFalse(supportsTestedBuild(ChromeMenuGate.PACKAGE, "158.0.8127.42", 812704205L, true))
+        assertFalse(supportsTestedBuild(ChromeMenuGate.PACKAGE, "158.0.8127.42", 812704204L, false))
+        assertFalse(supportsTestedBuild(ChromeMenuGate.PACKAGE, null, 812704204L, true))
     }
 }

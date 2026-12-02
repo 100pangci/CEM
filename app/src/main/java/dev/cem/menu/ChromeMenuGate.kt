@@ -2,6 +2,8 @@ package dev.cem.menu
 
 import android.app.Application
 import android.content.pm.PackageManager
+import dev.cem.host.discovery.AdapterProfile
+import dev.cem.host.discovery.HostAdapterCatalog
 
 internal enum class MenuBuildGate {
     INSTALLED,
@@ -10,17 +12,14 @@ internal enum class MenuBuildGate {
 }
 
 /**
- * The exact Play Stable build for which the menu anchors were audited. This gate only decides
- * whether the menu adapter may touch the host; runtime capabilities remain governed by the
- * separate host adapter.
+ * The exact signed Play builds for which menu anchors were audited. This gate only decides whether
+ * the menu adapter may touch the host; runtime execution and the host adapter remain governed by
+ * separate capability and resolver checks.
  */
 internal object ChromeMenuGate {
-    const val PACKAGE = "com.android.chrome"
-    const val VERSION = "158.0.8127.42"
-    const val VERSION_CODE = 812704204L
-    const val SIGNER_SHA256 = "f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83"
+    const val PACKAGE = HostAdapterCatalog.PACKAGE
 
-    fun check(app: Application): MenuBuildGate {
+    fun check(app: Application, profile: AdapterProfile): MenuBuildGate {
         if (app.packageName != PACKAGE) return MenuBuildGate.NOT_INSTALLED
         val pm = app.packageManager
         val info = try {
@@ -31,13 +30,15 @@ internal object ChromeMenuGate {
         val signerMatches = try {
             pm.hasSigningCertificate(
                 PACKAGE,
-                SIGNER_SHA256.chunked(2).map { it.toInt(16).toByte() }.toByteArray(),
+                HostAdapterCatalog.SIGNER_SHA256.chunked(2).map { it.toInt(16).toByte() }.toByteArray(),
                 PackageManager.CERT_INPUT_SHA256,
             )
         } catch (_: Exception) {
             false
         }
-        return if (supportsTestedBuild(PACKAGE, info.versionName, info.longVersionCode, signerMatches)) {
+        val installed = info.versionName == profile.target.versionName &&
+            info.longVersionCode == profile.target.versionCode
+        return if (installed && supportsTestedBuild(PACKAGE, info.versionName, info.longVersionCode, signerMatches)) {
             MenuBuildGate.INSTALLED
         } else {
             MenuBuildGate.UNSUPPORTED
@@ -45,10 +46,11 @@ internal object ChromeMenuGate {
     }
 }
 
+/** Pure gate seam: both audited builds are accepted; any other name/code/signer stays inert. */
 internal fun supportsTestedBuild(
     packageName: String,
     versionName: String?,
     versionCode: Long,
     signerMatches: Boolean,
 ): Boolean = packageName == ChromeMenuGate.PACKAGE && signerMatches &&
-    versionName == ChromeMenuGate.VERSION && versionCode == ChromeMenuGate.VERSION_CODE
+    HostAdapterCatalog.profile(versionName, versionCode) != null

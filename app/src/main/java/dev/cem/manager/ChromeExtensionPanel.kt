@@ -54,8 +54,14 @@ internal object ChromeExtensionPanel {
         if (BuildConfig.DEBUG && BuildConfig.CDP_LAB) {
             val result = text("", 14f)
             val check = Button(activity).apply { text = label("运行隔离执行实验", "Run isolated execution lab") }
+            val cdpResult = text("", 14f)
+            val cdpCheck = Button(activity).apply {
+                text = label("运行 CDP 执行后端实验", "Run CDP execution backend lab")
+            }
             content.addView(check)
             content.addView(result)
+            content.addView(cdpCheck)
+            content.addView(cdpResult)
             check.setOnClickListener {
                 check.isEnabled = false
                 scope.launch {
@@ -63,6 +69,16 @@ internal object ChromeExtensionPanel {
                         result.text = ChromeCdpLab.run().name
                     } finally {
                         check.isEnabled = true
+                    }
+                }
+            }
+            cdpCheck.setOnClickListener {
+                cdpCheck.isEnabled = false
+                scope.launch {
+                    try {
+                        cdpResult.text = ChromeCdpLab.runExecutionBackend().name
+                    } finally {
+                        cdpCheck.isEnabled = true
                     }
                 }
             }
@@ -76,6 +92,7 @@ internal object ChromeExtensionPanel {
             .setPositiveButton(label("管理", "Manage"), null)
             .create()
         var installDialog: AlertDialog? = null
+        var permissionDialog: AlertDialog? = null
         val lifecycle = object : Application.ActivityLifecycleCallbacks {
             override fun onActivityDestroyed(ended: Activity) {
                 if (ended === activity) dialog.dismiss()
@@ -89,6 +106,7 @@ internal object ChromeExtensionPanel {
         }
         dialog.setOnDismissListener {
             installDialog?.dismiss()
+            permissionDialog?.dismiss()
             opened.remove(activity)
             activity.application.unregisterActivityLifecycleCallbacks(lifecycle)
             scope.cancel()
@@ -115,6 +133,20 @@ internal object ChromeExtensionPanel {
 
         var updating = false
         var toggles = emptyList<Switch>()
+        fun showPermissions(row: HostRow, submit: (Set<String>) -> Unit) {
+            if (updating || permissionDialog?.isShowing == true) return
+            val choices = row.executablePermissions.sorted()
+            val selected = BooleanArray(choices.size) { choices[it] in row.grantedPermissions }
+            permissionDialog = AlertDialog.Builder(activity)
+                .setTitle(label("权限设置 · ${row.name}", "Permissions · ${row.name}"))
+                .setMultiChoiceItems(choices.toTypedArray(), selected) { _, index, checked -> selected[index] = checked }
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(label("保存权限", "Save permissions")) { _, _ ->
+                    val grants = choices.filterIndexed { index, _ -> selected[index] }.toSet()
+                    if (grants != row.grantedPermissions) submit(grants)
+                }
+                .show()
+        }
         fun render(rows: List<HostRow>) {
             rowsView.removeAllViews()
             state.text = if (rows.isEmpty()) {
@@ -135,11 +167,39 @@ internal object ChromeExtensionPanel {
                         importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
                     }, LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(12) })
                 }
-                item.addView(text(row.name, 16f).apply {
+                val details = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+                details.addView(text(row.name, 16f).apply {
                     maxLines = 2
                     ellipsize = TextUtils.TruncateAt.END
                     setTypeface(null, Typeface.NORMAL)
-                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                })
+                item.addView(details, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                if (row.unavailablePermissions.isNotEmpty()) details.addView(text(label(
+                    "${row.unavailablePermissions.size} 项已声明权限暂不可用",
+                    "${row.unavailablePermissions.size} declared permissions unavailable",
+                ), 12f))
+                if (row.executablePermissions.isNotEmpty()) details.addView(Button(activity).apply {
+                    text = label("权限设置", "Permissions")
+                    setOnClickListener {
+                        showPermissions(row) { grants ->
+                            updating = true
+                            toggles.forEach { it.isEnabled = false }
+                            scope.launch {
+                                try {
+                                    client.setGrantedPermissions(row, grants)
+                                    render(client.list())
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (error: Exception) {
+                                    notice.text = label("无法保存权限：", "Couldn't save permissions: ") + managerErrorCode(error)
+                                } finally {
+                                    updating = false
+                                    toggles.forEach { it.isEnabled = true }
+                                }
+                            }
+                        }
+                    }
+                })
                 val toggle = Switch(activity).apply {
                     contentDescription = row.name
                     isChecked = row.enabled

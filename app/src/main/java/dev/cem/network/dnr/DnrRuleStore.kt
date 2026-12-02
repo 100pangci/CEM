@@ -86,6 +86,83 @@ class DnrRuleStore(
         removed
     }
 
+    /**
+     * Atomically replaces every ruleset owned by [extensionId]. Entries in [replacements] are
+     * all of the extension's rulesets after the call; rulesets of other extensions are untouched.
+     *
+     * This is the activation path after an installation snapshot, static rule resources and
+     * persisted dynamic rules have all been validated. If any key or rule is invalid nothing is
+     * changed. [installOrder] pins the cross-extension conflict order when supplied.
+     */
+    fun replaceExtensionRules(
+        extensionId: String,
+        replacements: Map<RulesetKey, List<DnrRule>>,
+        installOrder: Long? = null,
+    ): DnrStoreResult = synchronized(lock) {
+        if (extensionId.isBlank() || extensionId.length > MAX_EXTENSION_ID_CHARS || extensionId.any {
+                it.isWhitespace() || it.isISOControl()
+            }
+        ) {
+            return@synchronized DnrStoreResult.Rejected(
+                listOf(DnrIssue("$.extensionId", DnrIssueCode.INVALID_KEY, "extensionId must be a non-blank identifier")),
+            )
+        }
+        if (installOrder != null && installOrder <= 0) {
+            return@synchronized DnrStoreResult.Rejected(
+                listOf(DnrIssue("$.installOrder", DnrIssueCode.INVALID_VALUE, "installOrder must be positive")),
+            )
+        }
+        val issues = mutableListOf<DnrIssue>()
+        for ((key, rules) in replacements) {
+            if (key.extensionId != extensionId) {
+                issues.add(
+                    DnrIssue(
+                        "$.rulesets",
+                        DnrIssueCode.INVALID_KEY,
+                        "ruleset key '${key.extensionId}' does not belong to extension '$extensionId'",
+                    ),
+                )
+                continue
+            }
+            validateKey(key)?.let { issues.add(it) }
+            issues.addAll(validateRules(key, rules))
+        }
+        if (issues.isNotEmpty()) return@synchronized DnrStoreResult.Rejected(issues)
+
+        if (installOrder != null) {
+            installOrders[extensionId] = installOrder
+            if (installOrder >= nextInstallOrder) nextInstallOrder = installOrder + 1
+        } else {
+            installOrders.getOrPut(extensionId) { nextInstallOrder++ }
+        }
+        rulesets.keys.filter { it.extensionId == extensionId }.toList().forEach { rulesets.remove(it) }
+        for ((key, rules) in replacements) {
+            rulesets[key] = buildEntriesLocked(key, rules)
+        }
+        rebuildIndexLocked()
+        DnrStoreResult.AppliedBatch(
+            extensionId = extensionId,
+            rulesetCount = replacements.size,
+            ruleCount = replacements.values.sumOf { it.size },
+        )
+    }
+
+    /** Removes every ruleset owned by [extensionId]; the pinned install order is retained. */
+    fun removeExtension(extensionId: String): Boolean = synchronized(lock) {
+        val keys = rulesets.keys.filter { it.extensionId == extensionId }
+        if (keys.isEmpty()) return@synchronized false
+        keys.forEach { rulesets.remove(it) }
+        rebuildIndexLocked()
+        true
+    }
+
+    /** Number of indexed rules for [extensionId], optionally restricted to one [RulesetSource]. */
+    fun ruleCount(extensionId: String, source: RulesetSource? = null): Int = synchronized(lock) {
+        rulesets.entries.sumOf { (key, entries) ->
+            if (key.extensionId == extensionId && (source == null || key.source == source)) entries.size else 0
+        }
+    }
+
     fun clear() = synchronized(lock) {
         rulesets.clear()
         installOrders.clear()
@@ -133,7 +210,7 @@ class DnrRuleStore(
     }
 
     private fun validateKey(key: RulesetKey): DnrIssue? {
-        if (key.extensionId.isBlank() || key.extensionId.length > 256 || key.extensionId.any {
+        if (key.extensionId.isBlank() || key.extensionId.length > MAX_EXTENSION_ID_CHARS || key.extensionId.any {
                 it.isWhitespace() || it.isISOControl()
             }
         ) {
@@ -210,6 +287,10 @@ class DnrRuleStore(
             }
         }
         return issues
+    }
+
+    private companion object {
+        const val MAX_EXTENSION_ID_CHARS = 256
     }
 }
 

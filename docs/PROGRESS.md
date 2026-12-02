@@ -1,3 +1,18 @@
+# Phase 3.1 进度（2026-12-02）
+
+## Adaptive Host
+
+- 构建身份由包名、版本名/版本码、签名证书 SHA-256、ABI、SDK、64 位状态和 `chrome` Split 加载器可用性组成；缓存键包含全部字段，进程内 LRU 有界且带 TTL。
+- 解析结果拆成三个独立轴：`host`（宿主反射结构）、`menu`（三点菜单结构）、`execution`（原生执行，始终 `GATED`）。宿主结构不因菜单可用而放行，原生执行也不因前两者可用而放行。
+- 已审计 `.42` 与 `.107`：`.42` 为 `VERIFIED`，`.107` 为 `AUDITED`。`.107` 的菜单锚点为 `rgh`/`cyf`/`dyf`/`bvl`；宿主帧 ID 类为 `wsb`。旧 `.42` DEX 复核发现其 `TabImpl.destroyInternal` 实际为 `(Z)I`，目录原 `INT_BOOL_TO_BOOL` 已修正为 `BOOL_TO_INT`；两构建的宿主帧 ID 类分别为 `tsb`/`wsb`。
+- 管理进程上报 `adapter`（仅宿主结构可用时为 `CHROME_158`）、`adapterEvidence`、独立的 `adapterStates` 和 `cacheState`；诊断日志只记录有界枚举，不输出宿主对象或异常文本。
+- 离线工具 `tools/chrome_adapter.py` 直接解析有界 DEX 结构并生成脱敏证据，不安装、不加载、不执行 APK；`tools/test_chrome_adapter.py` 覆盖结构解析、缓存键、分组、证据漂移和路径泄漏，CI 入口为 `python3 -I tools/test_chrome_adapter.py -v`。证据见 [`phase31-chrome-adapter-107.json`](evidence/phase31-chrome-adapter-107.json)、[`phase31-chrome-adapter-42.json`](evidence/phase31-chrome-adapter-42.json) 与[说明](evidence/phase31-adapter.md)。
+- 本批只证明静态适配结构与离线证据；`.107` 的真机菜单注入、宿主回调与普通标签执行仍需设备验收。生产 Chrome 执行保持关闭。
+- **真机验收（2026-12-03）**：同签名覆盖安装 `0.8.0`/7 后，`.107` 三点菜单注入、CEM 面板、既有两款扩展行、权限确认和商店安装表单均通过只读 UI 烟测；诊断页上报 `Adapter: CHROME_158`、`适配证据: AUDITED`、`host/menu: SUPPORTED`、`Menu: CLICKED`、`execution: GATED`。商店详情页自动预填 ID。升级前后四份安装文件 SHA-256 不变。详见[真机验收记录](evidence/phase31-device-acceptance.md)。
+- 真机 instrumentation 通过 JNI CRX ID、本地签名 CRX 安装、中文名称解析、QuickJS Worker 隔离/Promise/定时器/事件、Popup/Options 夹具渲染，以及真实商店下载验签。均为 CEM 夹具或安装器证据，不是第三方扩展执行。
+
+---
+
 # Phase 3.0 进度（2026-12-02）
 
 **安装、启用和执行分别验证。** 生产 Chrome 执行保持关闭。Android 17 / ARM64 的 Play Chrome `158.0.8127.42` 已通过 CEM 面板安装和启停两款原样商店扩展；同一设备后来更新到 `158.0.8127.107`，后者不在现有宿主白名单。详见[真机安装证据](evidence/phase30-extension-baseline.md)。
@@ -24,7 +39,7 @@
 - 六款原样商店包在 JVM 隔离库通过验签、提交与重读，均默认禁用：AdGuard `5.6.2.9`、Tampermonkey `5.5.1`、Stylus `2.4.18`、Dark Reader `4.9.135`、沉浸式翻译 `1.35.4`、uBlock Origin Lite `2026.1124.1811`。这是安装器证据，不是 Chrome 运行。
 - Chromium 固定源文件 `verify_native_sources.py --check` 通过；Schema `verify`、`generate --check` 与生成器测试通过；Node 脚本语法、Android 审计 27 项与 Windows CMake/CTest 1/1 通过。
 - 真机隔离烟测通过 JNI、CRX 安装与重读、损坏包拒绝、名称本地化；商店实际返回 AdGuard `5.6.2.11`、Tampermonkey `5.5.1`，两款均可预览。CEM 独立 UI 的两款列表/预览显示中文名称；本地自签夹具通过安装、更新、撤销 `storage`、卸载。覆盖安装 CEM 和取消商店预览前后，既有两款扩展的状态和快照 SHA-256 均不变。
-- Play Chrome `158.0.8127.107` 的三点菜单不注入 CEM 项；CEM 诊断为 `Adapter: UNSUPPORTED`、`Menu: UNSUPPORTED`、`UNKNOWN_CHROME_BUILD`。原版 Chrome APK 与浏览数据未替换或清除。修复后的 Chrome 内本地化和“管理”跳转尚未在 `.42` 重测。
+- Play Chrome `158.0.8127.107` 的三点菜单不注入 CEM 项；CEM 诊断为 `Adapter: UNSUPPORTED`、`Menu: UNSUPPORTED`、`UNKNOWN_CHROME_BUILD`。原版 Chrome APK 与浏览数据未替换或清除。修复后的 Chrome 内本地化和“管理”跳转尚未在 `.42` 重测。Phase 3.1 已为该构建加入 `AUDITED` 菜单/宿主适配器；真机菜单注入仍待验证。
 - 暂存区空白检查仅报告固定 Chromium 原样文件 `extensions/common/api/events.json` 的末尾空行，保留原样以匹配上游哈希。本地验证结果不代表远端 CI 结果。
 
 ## 明确未完成

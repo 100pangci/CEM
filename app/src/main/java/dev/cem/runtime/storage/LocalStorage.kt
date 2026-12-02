@@ -22,11 +22,9 @@ import java.util.UUID
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 
 /** I/O, layout or corruption failure in [LocalStorage]. */
 internal open class LocalStorageException(
@@ -59,12 +57,6 @@ private const val STORAGE_FILE_NAME = "storage.json"
 private const val TEMP_FILE_PREFIX = ".storage-"
 private const val TEMP_FILE_SUFFIX = ".tmp"
 private const val FILE_OVERHEAD_BYTES = 65_536L
-private const val MAX_JSON_DEPTH = 64
-private const val KEY_SELECTOR_MESSAGE =
-    "keys must be a string, an array of strings, an object of defaults, or null"
-
-/** JSON number grammar. Rejects NaN, infinities, leading zeros and other non-JSON literals. */
-private val JSON_NUMBER = Regex("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?")
 
 /**
  * Lightweight, transactional `storage.local` backed by one JSON file per partition.
@@ -123,24 +115,7 @@ internal class LocalStorage(
      * - An object supplies defaults: present values win, missing values use the default.
      */
     fun get(partition: StoragePartition, keys: JsonElement = JsonNull): JsonObject = lock.withLock {
-        val stored = load(partition)
-        when (val selection = parseGetSelector(keys)) {
-            is KeySelection.All -> stored
-            is KeySelection.Keys -> {
-                val selected = LinkedHashMap<String, JsonElement>()
-                for (key in selection.keys) {
-                    stored[key]?.let { selected[key] = it }
-                }
-                JsonObject(selected)
-            }
-            is KeySelection.Defaults -> {
-                val selected = LinkedHashMap<String, JsonElement>()
-                for ((key, default) in selection.defaults) {
-                    selected[key] = stored[key] ?: default
-                }
-                JsonObject(selected)
-            }
-        }
+        selectStorageValues(load(partition), keys)
     }
 
     /** Returns a point-in-time list of keys without exposing mutable storage state. */
@@ -155,7 +130,7 @@ internal class LocalStorage(
     fun getBytesInUse(partition: StoragePartition, keys: JsonElement = JsonNull): Int =
         lock.withLock {
             val stored = load(partition)
-            val selection = parseStoredKeySelector(keys)
+            val selection = parseStorageStoredKeySelector(keys)
             val entries: List<Pair<String, JsonElement>> = if (selection == null) {
                 stored.entries.map { (key, value) -> key to value }
             } else {
@@ -164,7 +139,7 @@ internal class LocalStorage(
 
             var total = 0L
             for ((key, value) in entries) {
-                total += entryBytes(key, value)
+                total += storageEntryBytes(key, value)
             }
             total.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         }
@@ -178,7 +153,7 @@ internal class LocalStorage(
      */
     fun set(partition: StoragePartition, values: JsonObject): JsonObject = lock.withLock {
         if (values.isEmpty()) return@withLock JsonObject(emptyMap())
-        validateJsonValue(values, "storage values")
+        validateStorageJsonValue(values, "storage values")
 
         val stored = load(partition)
         val merged = LinkedHashMap(stored)
@@ -206,7 +181,7 @@ internal class LocalStorage(
      * `remove` contract). Returns `{"key": {"oldValue": ...}}` for keys that existed.
      */
     fun remove(partition: StoragePartition, keys: JsonElement): JsonObject = lock.withLock {
-        val keysToRemove = parseRemoveKeys(keys)
+        val keysToRemove = parseStorageRemoveKeys(keys)
         if (keysToRemove.isEmpty()) return@withLock JsonObject(emptyMap())
 
         val stored = load(partition)
@@ -278,7 +253,7 @@ internal class LocalStorage(
 
     private fun commit(partition: StoragePartition, values: JsonObject) {
         val bytes = encodeStorage(values)
-        val requiredBytes = totalBytes(values)
+        val requiredBytes = storageTotalBytes(values)
         if (requiredBytes > quotaBytes.toLong()) {
             throw StorageQuotaExceededException(requiredBytes, quotaBytes)
         }
@@ -343,14 +318,8 @@ internal class LocalStorage(
         }
     }
 
-    private fun encodeStorage(values: JsonObject): ByteArray {
-        val text = elementText(values, "storage values")
-        return try {
-            strictUtf8Bytes(text)
-        } catch (exception: IllegalArgumentException) {
-            throw IllegalArgumentException("storage values must be valid Unicode", exception)
-        }
-    }
+    private fun encodeStorage(values: JsonObject): ByteArray =
+        requireStorageElementText(values, "storage values").toByteArray(Charsets.UTF_8)
 
     private fun load(partition: StoragePartition): JsonObject {
         val directory = requirePartitionDirectory(partition, create = false)
@@ -395,7 +364,7 @@ internal class LocalStorage(
             )
         }
         try {
-            validateJsonValue(element, "storage file")
+            validateStorageJsonValue(element, "storage file")
         } catch (exception: IllegalArgumentException) {
             throw StorageCorruptionException(
                 "$STORAGE_FILE_NAME contains invalid JSON values",
@@ -483,167 +452,6 @@ internal class LocalStorage(
         return current
     }
 
-    private fun parseGetSelector(keys: JsonElement): KeySelection = when (keys) {
-        JsonNull -> KeySelection.All
-        is JsonPrimitive -> {
-            require(keys.isString) { KEY_SELECTOR_MESSAGE }
-            requireValidTextKey(keys.content)
-            KeySelection.Keys(listOf(keys.content))
-        }
-        is JsonArray -> KeySelection.Keys(parseKeyArray(keys))
-        is JsonObject -> {
-            for (key in keys.keys) {
-                requireValidTextKey(key)
-            }
-            elementText(keys, "storage defaults")
-            KeySelection.Defaults(keys)
-        }
-    }
-
-    /** Returns null for "all stored items". Rejects the defaults-object form. */
-    private fun parseStoredKeySelector(keys: JsonElement): List<String>? = when (keys) {
-        JsonNull -> null
-        is JsonPrimitive -> {
-            require(keys.isString) { KEY_SELECTOR_MESSAGE }
-            requireValidTextKey(keys.content)
-            listOf(keys.content)
-        }
-        is JsonArray -> parseKeyArray(keys)
-        else -> throw IllegalArgumentException(KEY_SELECTOR_MESSAGE)
-    }
-
-    private fun parseRemoveKeys(keys: JsonElement): List<String> = when (keys) {
-        is JsonPrimitive -> {
-            require(keys.isString) {
-                "keys must be a string or an array of strings"
-            }
-            requireValidTextKey(keys.content)
-            listOf(keys.content)
-        }
-        is JsonArray -> parseKeyArray(keys)
-        else -> throw IllegalArgumentException(
-            "keys must be a string or an array of strings",
-        )
-    }
-
-    private fun parseKeyArray(array: JsonArray): List<String> {
-        val keys = LinkedHashSet<String>()
-        for ((index, element) in array.withIndex()) {
-            require(element is JsonPrimitive && element.isString) {
-                "keys[$index] must be a string"
-            }
-            requireValidTextKey(element.content)
-            keys += element.content
-        }
-        return keys.toList()
-    }
-
-    private fun requireValidTextKey(key: String) {
-        try {
-            strictUtf8Bytes(key)
-        } catch (exception: IllegalArgumentException) {
-            throw IllegalArgumentException("storage key is not valid Unicode", exception)
-        }
-    }
-
-    private fun totalBytes(values: JsonObject): Long {
-        var total = 0L
-        for ((key, value) in values) {
-            total += entryBytes(key, value)
-        }
-        return total
-    }
-
-    /**
-     * Deterministic per-entry size: the UTF-8 bytes of the raw key plus the compact, key-sorted
-     * JSON encoding of the value. This follows Chrome's documentation model (key length plus the
-     * value's JSON string) rather than counting JSON quotes or escapes around the key.
-     */
-    private fun entryBytes(key: String, value: JsonElement): Long =
-        key.toByteArray(Charsets.UTF_8).size.toLong() +
-            canonicalJson(value).toString().toByteArray(Charsets.UTF_8).size.toLong()
-
-    private fun canonicalJson(element: JsonElement): JsonElement = when (element) {
-        is JsonObject -> {
-            val sorted = LinkedHashMap<String, JsonElement>()
-            for ((key, value) in element.entries.sortedBy { it.key }) {
-                sorted[key] = canonicalJson(value)
-            }
-            JsonObject(sorted)
-        }
-        is JsonArray -> JsonArray(element.map(::canonicalJson))
-        else -> element
-    }
-
-    private fun elementText(element: JsonElement, what: String): String {
-        validateJsonValue(element, what)
-        val text = try {
-            element.toString()
-        } catch (exception: RuntimeException) {
-            throw IllegalArgumentException("$what must be ordinary JSON", exception)
-        }
-        try {
-            strictUtf8Bytes(text)
-        } catch (exception: IllegalArgumentException) {
-            throw IllegalArgumentException("$what must be valid Unicode", exception)
-        }
-
-        val reparsed = try {
-            STRICT_JSON.parseToJsonElement(text)
-        } catch (exception: IllegalArgumentException) {
-            throw IllegalArgumentException("$what must be ordinary JSON", exception)
-        }
-        require(reparsed == element) { "$what must be ordinary JSON" }
-        return text
-    }
-
-    /**
-     * The kotlinx tree parser accepts some non-JSON literals (for example `NaN`) even when special
-     * floating point values are disabled. Validate the tree explicitly so only JSON values reach
-     * the file.
-     */
-    private fun validateJsonValue(
-        element: JsonElement,
-        what: String,
-        depth: Int = 1,
-    ) {
-        require(depth <= MAX_JSON_DEPTH) {
-            "$what exceeds the maximum JSON depth of $MAX_JSON_DEPTH"
-        }
-        when (element) {
-            is JsonNull -> Unit
-            is JsonObject -> {
-                for ((key, value) in element) {
-                    requireValidTextKey(key)
-                    validateJsonValue(value, what, depth + 1)
-                }
-            }
-            is JsonArray -> element.forEach {
-                validateJsonValue(it, what, depth + 1)
-            }
-            is JsonPrimitive -> {
-                if (element.isString) return
-                require(
-                    JSON_NUMBER.matches(element.content) ||
-                        element.content == "true" ||
-                        element.content == "false",
-                ) { "$what must be ordinary JSON" }
-            }
-        }
-    }
-
-    private fun strictUtf8Bytes(text: String): ByteArray {
-        val encoder = Charsets.UTF_8.newEncoder()
-            .onMalformedInput(CodingErrorAction.REPORT)
-            .onUnmappableCharacter(CodingErrorAction.REPORT)
-        return try {
-            val encoded = encoder.encode(java.nio.CharBuffer.wrap(text))
-            ByteArray(encoded.remaining()).also { encoded.get(it) }
-        } catch (exception: CharacterCodingException) {
-            throw IllegalArgumentException("text is not valid Unicode", exception)
-        }
-    }
-
     private fun decodeStorageUtf8(bytes: ByteArray): String = try {
         Charsets.UTF_8.newDecoder()
             .onMalformedInput(CodingErrorAction.REPORT)
@@ -707,12 +515,6 @@ internal class LocalStorage(
         } catch (exception: IOException) {
             throw LocalStorageException("cannot delete storage data", exception)
         }
-    }
-
-    private sealed interface KeySelection {
-        data object All : KeySelection
-        data class Keys(val keys: List<String>) : KeySelection
-        data class Defaults(val defaults: JsonObject) : KeySelection
     }
 
     companion object {

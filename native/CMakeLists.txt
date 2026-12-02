@@ -77,3 +77,9 @@ if(CEM_CRX_ID_BUILD_HOST_TEST)
       ${CMAKE_CURRENT_SOURCE_DIR}/../tests/fixtures/extension-id-vectors.tsv
   )
 endif()
+
+# New, independent worker slice. Existing targets above are unchanged.
+option(CEM_WORKER_BUILD_NATIVE "Build the isolated QuickJS worker engine" ON)
+if(CEM_WORKER_BUILD_NATIVE)
+  add_subdirectory(worker)
+endif()

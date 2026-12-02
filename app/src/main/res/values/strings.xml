@@ -1,7 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">CEM 扩展管理</string>
-    <string name="app_phase">Phase 2 · Chrome 应用商店安装</string>
+    <string name="app_phase">Phase 3.1 · 平台接线与宿主适配</string>
+    <string name="host_adapter_evidence">适配证据：%1$s</string>
+    <string name="host_binding_cache">绑定缓存：%1$s</string>
+    <string name="host_adapter_component">%1$s：%2$s</string>
+    <string name="extension_configure_permissions">权限设置</string>
+    <string name="extension_manage_permissions">“%1$s”的权限</string>
+    <string name="extension_permission_notice">只会修改下列可授权的权限。未实现的权限和站点访问不会因此生效，现有执行上下文将失效。</string>
+    <string name="extension_save_permissions">保存权限</string>
+    <string name="extension_permissions_saved">已更新“%1$s”的权限。</string>
+    <string name="extension_permissions_unavailable">已声明但不可用</string>
+    <string name="extension_permissions_optional">声明的可选权限</string>
+    <string name="extension_open_popup">打开弹窗</string>
+    <string name="extension_open_options">打开选项</string>
+    <string name="store_auto_title">应用商店更新</string>
+    <string name="store_auto_toggle">自动检查并安装安全更新</string>
+    <string name="store_auto_note">默认关闭。开启后，CEM 每天在非计量网络上检查签名的商店扩展。新增权限、站点或脚本匹配范围的版本须手动确认。</string>
+    <string name="store_auto_result">上次：检查 %1$d，更新 %2$d，需确认 %3$d，失败 %4$d。</string>
 
     <string name="nav_home">首页</string>
     <string name="nav_extensions">扩展</string>

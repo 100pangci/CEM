@@ -1,17 +1,22 @@
 package dev.cem.host
 
-import android.app.Application
-import android.content.pm.PackageManager
-import android.os.Build
-import android.os.Process
+import dev.cem.host.discovery.HostAnchorProfile
+import dev.cem.host.discovery.TabDestroyShape
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 
-/** ABI from the signed Play ARM64 APK, not Chromium's unoptimized Java source. */
-internal class Chrome158Bindings(private val loader: ClassLoader) {
+/**
+ * ABI from the signed Play ARM64 APK set, not Chromium's unoptimized Java source. The supplied
+ * profile is selected for one exact build/signature by the host adapter resolver; this class only
+ * proves that each pinned anchor still has the audited descriptor.
+ */
+internal class Chrome158Bindings(
+    private val loader: ClassLoader,
+    profile: HostAnchorProfile,
+) {
     private fun cls(name: String): Class<*> = Class.forName(name, false, loader)
     private val tab = cls("org.chromium.chrome.browser.tab.TabImpl")
-    private val profile = cls("org.chromium.chrome.browser.profiles.Profile")
+    private val profileClass = cls("org.chromium.chrome.browser.profiles.Profile")
     private val contents = cls("org.chromium.content_public.browser.WebContents")
     private val observer = cls("org.chromium.content.browser.webcontents.WebContentsObserverProxy")
     private val nav = cls("org.chromium.content_public.browser.NavigationHandle")
@@ -25,13 +30,25 @@ internal class Chrome158Bindings(private val loader: ClassLoader) {
     }
 
     val tabShow = tab.method("show", Void.TYPE, Int::class.javaPrimitiveType!!)
-    val tabDestroy = tab.method("destroyInternal", Int::class.javaPrimitiveType!!, Boolean::class.javaPrimitiveType!!)
+    val tabDestroy: Method = when (profile.tabDestroy) {
+        TabDestroyShape.INT_BOOL_TO_BOOL -> tab.method(
+            "destroyInternal",
+            Boolean::class.javaPrimitiveType!!,
+            Int::class.javaPrimitiveType!!,
+            Boolean::class.javaPrimitiveType!!,
+        )
+        TabDestroyShape.BOOL_TO_INT -> tab.method(
+            "destroyInternal",
+            Int::class.javaPrimitiveType!!,
+            Boolean::class.javaPrimitiveType!!,
+        )
+    }
     val tabDestroyed = tab.method("isDestroyed", Boolean::class.javaPrimitiveType!!)
     val tabId = tab.method("getId", Int::class.javaPrimitiveType!!)
     val tabContents = tab.method("getWebContents", contents)
-    val tabProfile = tab.method("getProfile", profile)
+    val tabProfile = tab.method("getProfile", profileClass)
     val tabPrivate = tab.method("isIncognito", Boolean::class.javaPrimitiveType!!)
-    val profilePrivate = profile.method("isOffTheRecord", Boolean::class.javaPrimitiveType!!)
+    val profilePrivate = profileClass.method("isOffTheRecord", Boolean::class.javaPrimitiveType!!)
     val contentsPrivate = contents.method("isIncognito", Boolean::class.javaPrimitiveType!!)
     val contentsDestroyed = contents.method("isDestroyed", Boolean::class.javaPrimitiveType!!)
     val mainFrame = contents.method("getMainFrame", frame)
@@ -48,7 +65,7 @@ internal class Chrome158Bindings(private val loader: ClassLoader) {
     val frameCreate = observer.method("renderFrameCreated", Void.TYPE, *Array(2) { Int::class.javaPrimitiveType!! })
     val frameDelete = observer.method("renderFrameDeleted", Void.TYPE, *Array(2) { Int::class.javaPrimitiveType!! })
 
-    private val hostId = cls("tsb")
+    private val hostId = cls(profile.hostIdClass)
     private val frameId = frame.method("getGlobalRenderFrameHostId", hostId)
     private val childId = hostId.getField("a").also { check(it.type === Int::class.javaPrimitiveType) }
     private val routingId = hostId.getField("b").also { check(it.type === Int::class.javaPrimitiveType) }
@@ -57,7 +74,7 @@ internal class Chrome158Bindings(private val loader: ClassLoader) {
         return HostFrameHostId(childId.getInt(id), routingId.getInt(id))
     }
 
-    // These three R8 names are pinned to this APK. Never try similar signatures on another build.
+    // These three R8 names are pinned per build. Never try similar signatures on another build.
     // e() checks for a cleared native reference and returns the RFH's committed GURL.
     val committed = impl.method("e", url)
     val descendants = frame.method("c", List::class.java)
@@ -71,22 +88,4 @@ internal class Chrome158Bindings(private val loader: ClassLoader) {
         getMethod(name, *params).also {
             check(it.returnType === result && Modifier.isPublic(it.modifiers) && !Modifier.isStatic(it.modifiers))
         }
-
-    companion object {
-        private const val PACKAGE = "com.android.chrome"
-        private const val VERSION = "158.0.8127.42"
-        private const val VERSION_CODE = 812704204L
-        private const val SIGNER = "f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83"
-
-        @Suppress("DEPRECATION")
-        fun supports(app: Application): Boolean {
-            if (app.packageName != PACKAGE || Build.VERSION.SDK_INT != 37 || !Process.is64Bit() ||
-                Build.SUPPORTED_ABIS.firstOrNull() != "arm64-v8a"
-            ) return false
-            val pm = app.packageManager
-            val info = pm.getPackageInfo(PACKAGE, 0)
-            return info.longVersionCode == VERSION_CODE && info.versionName == VERSION &&
-                pm.hasSigningCertificate(PACKAGE, SIGNER.chunked(2).map { it.toInt(16).toByte() }.toByteArray(), PackageManager.CERT_INPUT_SHA256)
-        }
-    }
 }

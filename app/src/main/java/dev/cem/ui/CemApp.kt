@@ -40,6 +40,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.cem.runtime.pages.android.ExtensionPageActivity
 import dev.cem.ui.components.RepositoryErrorBanner
 import dev.cem.ui.screens.DiagnosticsScreen
 import dev.cem.ui.screens.ExtensionsScreen
@@ -98,6 +99,8 @@ internal fun CemApp(
     val importState by viewModel.importState.collectAsStateWithLifecycle()
     val busyIds by viewModel.busyIds.collectAsStateWithLifecycle()
     val chrome by viewModel.chrome.collectAsStateWithLifecycle()
+    val autoUpdates by viewModel.autoUpdates.collectAsStateWithLifecycle()
+    val updateResult by viewModel.updateResult.collectAsStateWithLifecycle()
     val exporting by viewModel.exporting.collectAsStateWithLifecycle()
     val exportFeedback by viewModel.exportFeedback.collectAsStateWithLifecycle()
     val installRequestCount by installRequests.collectAsStateWithLifecycle()
@@ -203,6 +206,7 @@ internal fun CemApp(
                     snackbarHostState.showSnackbar(event.text)
                 }
                 UiEvent.ShowExtensions -> destination = Destination.EXTENSIONS
+                is UiEvent.OpenExtensionPage -> context.startActivity(ExtensionPageActivity.createIntent(context, event.token))
             }
         }
     }
@@ -259,7 +263,8 @@ internal fun CemApp(
                                 },
                                 onToggle = viewModel::setEnabled,
                                 onUpdate = { extension -> openZipPicker(extension.id) },
-                                onRevoke = viewModel::revokeStorage,
+                                onPermissions = viewModel::updatePermissions,
+                                onOpenPage = viewModel::openPage,
                                 onUninstall = viewModel::uninstall,
                             )
                             Destination.DIAGNOSTICS -> DiagnosticsScreen(
@@ -267,6 +272,9 @@ internal fun CemApp(
                                 chrome = chrome,
                                 extensions = extensions,
                                 repositoryError = visibleRepositoryError,
+                                autoUpdates = autoUpdates,
+                                updateResult = updateResult,
+                                onAutoUpdates = viewModel::setAutoUpdates,
                                 exporting = exporting,
                                 exportFeedback = exportFeedback,
                                 onExport = {

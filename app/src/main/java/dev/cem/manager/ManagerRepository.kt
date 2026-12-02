@@ -11,6 +11,7 @@ import dev.cem.contract.CapabilityRecord
 import dev.cem.contract.CapabilityRegistry
 import dev.cem.contract.CapabilityRequirement
 import dev.cem.contract.HostCapability
+import dev.cem.contract.ProfileKey
 import dev.cem.runtime.ExtensionRuntime
 import dev.cem.runtime.manifest.RunAt
 import dev.cem.runtime.install.ExtensionDisplayMetadata
@@ -22,9 +23,23 @@ import dev.cem.runtime.install.InstallationStore
 import dev.cem.runtime.install.InstalledExtension
 import dev.cem.runtime.install.ResourceSnapshot
 import dev.cem.runtime.install.crx.ChromeWebStore
+import dev.cem.runtime.install.crx.StoreUpdateRunSummary
+import dev.cem.runtime.install.crx.StoreUpdateService
 import dev.cem.runtime.manifest.ExtensionManifest
 import dev.cem.runtime.manifest.InstallableManifest
+import dev.cem.runtime.pages.ExtensionPageDeclarationResult
+import dev.cem.runtime.pages.ExtensionPageHost
+import dev.cem.runtime.pages.ExtensionPageKind
+import dev.cem.runtime.pages.ExtensionPageManager
+import dev.cem.runtime.pages.ExtensionPageManifest
+import dev.cem.runtime.pages.ExtensionPageOpenResult
+import dev.cem.runtime.pages.ExtensionPageRequest
+import dev.cem.runtime.pages.ExtensionPageHostPolicy
+import dev.cem.runtime.pages.ExtensionPageAvailabilityResult
+import dev.cem.runtime.pages.extensionPageManager
 import dev.cem.runtime.storage.LocalStorage
+import dev.cem.runtime.worker.WorkerDispatchResult
+import dev.cem.runtime.worker.WorkerEvent
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -42,6 +57,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.serialization.json.JsonObject
 
 internal data class ManagedExtension(
     val id: String,
@@ -59,6 +78,16 @@ internal data class ManagedExtension(
     val source: InstallSource,
     val declaredHosts: List<String> = emptyList(),
     val compatibilityGaps: List<String> = emptyList(),
+    /** Permissions this runtime can actually execute and therefore allow the UI to grant. */
+    val executablePermissions: List<String> = emptyList(),
+    /** Permissions declared as `optional_permissions`. Not grantable by this slice. */
+    val optionalPermissions: List<String> = emptyList(),
+    /** Declared permissions the current runtime cannot execute. */
+    val unavailablePermissions: List<String> = emptyList(),
+    /** Declared popup/options page entry points from the validated manifest. */
+    val declaredPageKinds: Set<ExtensionPageKind> = emptySet(),
+    /** Page kinds whose current CEM host policy allows opening. */
+    val pageKinds: Set<ExtensionPageKind> = emptySet(),
 )
 
 internal data class ImportPreview(
@@ -90,6 +119,12 @@ internal data class HostStatus(
     val adapter: String,
     val menu: String,
     val lastError: String?,
+    /** Evidence level reported by the host resolver: VERIFIED, AUDITED or NONE. */
+    val adapterEvidence: String = "NONE",
+    /** Independent resolver states keyed by `host`, `menu` and `execution`. */
+    val adapterStates: Map<String, String> = emptyMap(),
+    /** Whether this resolve used the process build cache: MISS, HIT or BYPASS. */
+    val cacheState: String = "BYPASS",
 )
 
 /** One owner in the CEM app process. Installs, consent, storage and uninstall never run in Chrome. */
@@ -100,7 +135,10 @@ internal class ManagerRepository private constructor(private val app: Context) {
     private val store by lazy { InstallationStore(Files.createDirectories(File(app.noBackupFilesDir, "extensions-v1").toPath()), limits) }
     private val storage by lazy { LocalStorage(Files.createDirectories(File(app.noBackupFilesDir, "local-storage-v1").toPath())) }
     // Share the existing installation and storage owner. No production Chrome timing is verified.
-    private val runtime by lazy { ExtensionRuntime(store, storage, verifiedTimings = emptySet()) }
+    private val runtimeHolder = lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        ExtensionRuntime(store, storage, verifiedTimings = emptySet())
+    }
+    private val runtime by runtimeHolder
     private val runtimeExecutionLock = Any()
     @Volatile private var runtimeExecutionBridge: RuntimeExecutionBridge? = null
     private val staging by lazy {
@@ -118,6 +156,15 @@ internal class ManagerRepository private constructor(private val app: Context) {
     val error = mutableError.asStateFlow()
     @Volatile private var loaded = false
     private var pending: Pending? = null
+    /** Explicit process policy: extension pages remain disabled until isolation evidence is approved. */
+    private val pagePolicy = ExtensionPageHostPolicy.disabled
+    private val pages by lazy {
+        extensionPageManager(
+            { id -> try { store.get(id) } catch (_: Exception) { null } },
+            pagePolicy,
+        )
+    }
+    private var storeUpdateAfterId: String? = null
 
     fun enabledCountIfLoaded(): Int? = if (loaded) extensions.value.count { it.enabled } else null
 
@@ -227,7 +274,9 @@ internal class ManagerRepository private constructor(private val app: Context) {
             val identity = draft.updateIdentity
             if (identity != null) requireCurrent(identity, checkNotNull(draft.updateGeneration))
             if (identity == null && extensions.value.size >= MAX_INSTALLS) throw ManagerFailure("INSTALL_LIMIT")
-            publish(runtime.installPrepared(draft.prepared, grants, identity?.extensionId).summary())
+            val committed = runtime.installPrepared(draft.prepared, grants, identity?.extensionId)
+            if (identity != null) pageManager().revokeExtension(identity.extensionId)
+            publish(committed.summary())
         } catch (error: Throwable) {
             draft.prepared.discard()
             throw error
@@ -245,13 +294,16 @@ internal class ManagerRepository private constructor(private val app: Context) {
     suspend fun setEnabled(id: String, enabled: Boolean, expectedRevision: String? = null) = write {
         ensureLoaded()
         checkRevision(id, expectedRevision)
-        publish(runtime.setEnabled(id, enabled).summary())
+        val updated = runtime.setEnabled(id, enabled)
+        if (!enabled) pageManager().revokeExtension(id)
+        publish(updated.summary())
     }
 
     suspend fun uninstall(id: String, expectedRevision: String? = null) = write {
         ensureLoaded()
         checkRevision(id, expectedRevision)
         publish(runtime.setEnabled(id, false).summary())
+        pageManager().revokeExtension(id)
         runtime.uninstall(id)
         mutableExtensions.value = extensions.value.filterNot { it.id == id }
     }
@@ -259,7 +311,219 @@ internal class ManagerRepository private constructor(private val app: Context) {
     suspend fun revokeStorage(id: String, expectedRevision: String? = null) = write {
         ensureLoaded()
         checkRevision(id, expectedRevision)
-        publish(runtime.revokeStorage(id).summary())
+        val current = store.get(id)
+        val updated = runtime.revokeStorage(id)
+        if ("storage" in current.grantedPermissions && updated.generation != current.generation) {
+            pageManager().revokeExtension(id)
+        }
+        publish(updated.summary())
+    }
+
+    /**
+     * Replaces the granted executable permissions for one installation.
+     *
+     * [grants] must be a subset of the installation's executable manifest permissions; the store
+     * rejects anything else. A change increments the install generation, revokes old leases and
+     * endpoints, and preserves extension storage.
+     */
+    suspend fun setGrantedPermissions(
+        id: String,
+        grants: Set<String>,
+        expectedRevision: String? = null,
+    ) = write {
+        ensureLoaded()
+        checkRevision(id, expectedRevision)
+        val previous = store.get(id)
+        val updated = runtime.setGrantedPermissions(id, grants)
+        if (previous.grantedPermissions != updated.grantedPermissions) pageManager().revokeExtension(id)
+        publish(updated.summary())
+    }
+
+    /**
+     * Opens one declared extension page through the process-level page host.
+     *
+     * Returns the page host's typed result instead of throwing so the UI can distinguish
+     * `PAGE_NOT_DECLARED`, `DISABLED`, `INSTALLATION_CHANGED` and resource failures. This never
+     * grants permissions, creates an `ExecutionScope` or exposes a privileged JS bridge.
+     */
+    suspend fun openExtensionPage(
+        id: String,
+        kind: ExtensionPageKind,
+        expectedRevision: String? = null,
+        profile: ProfileKey = ProfileKey(APP_PAGE_PROFILE, false),
+    ): ExtensionPageOpenResult = write {
+        ensureLoaded()
+        checkRevision(id, expectedRevision)
+        val manager = pageManager()
+        when (val availability = manager.availability(id, profile)) {
+            is ExtensionPageAvailabilityResult.Rejected ->
+                ExtensionPageOpenResult.Rejected(availability.reason, availability.detail)
+            is ExtensionPageAvailabilityResult.Found -> manager.open(ExtensionPageRequest(id, kind, profile))
+        }
+    }
+
+    /**
+     * Dispatches one already-authenticated host event to the current background worker.
+     * Returns the worker dispatch status name (`ACCEPTED` or a rejection reason).
+     */
+    suspend fun dispatchBackgroundEvent(
+        id: String,
+        profileId: String,
+        eventName: String,
+        payload: String,
+    ): String = write {
+        ensureLoaded()
+        when (
+            val result = runtime.dispatchBackgroundEvent(
+                id,
+                ProfileKey(profileId),
+                WorkerEvent(eventName, payload),
+            )
+        ) {
+            is WorkerDispatchResult.Accepted -> "ACCEPTED"
+            is WorkerDispatchResult.Rejected -> result.reason.name
+        }
+    }
+
+    /**
+     * One bounded automatic store-update pass.
+     *
+     * Only official Chrome Web Store installations are considered. Network checks and CRX
+     * verification run outside [write]; commits run inside it through [StoreUpdateService], which
+     * revalidates the installation generation. Updates that declare new API, optional, host or
+     * script authority are staged, counted and discarded for explicit user review; they are never
+     * auto-approved. A pending interactive preview or a concurrently running import/pass makes the
+     * tick report `busy` without disturbing the preview.
+     */
+    suspend fun tickStoreUpdates(): StoreUpdateRunSummary {
+        if (!importSlot.tryLock()) return StoreUpdateRunSummary(busy = true)
+        try {
+            val candidates = write {
+                ensureLoaded()
+                pending?.let { draft ->
+                    if (SystemClock.elapsedRealtime() - draft.createdAt >= PREVIEW_LIFETIME_MS) {
+                        pending = null
+                        draft.prepared.discard()
+                    }
+                }
+                if (pending != null) {
+                    null
+                } else {
+                    val eligible = store.list()
+                        .filter { it.source == InstallSource.CHROME_WEB_STORE }
+                        .sortedBy { it.id }
+                    val start = storeUpdateAfterId?.let { cursor ->
+                        eligible.indexOfFirst { it.id > cursor }.takeIf { it >= 0 }
+                    } ?: 0
+                    val ordered = eligible.drop(start) + eligible.take(start)
+                    ordered.take(MAX_STORE_UPDATES_PER_RUN).also { selected ->
+                        selected.lastOrNull()?.id?.let { storeUpdateAfterId = it }
+                    }
+                }
+            } ?: return StoreUpdateRunSummary(busy = true)
+            if (candidates.isEmpty()) return StoreUpdateRunSummary()
+
+            val service = StoreUpdateService(
+                store,
+                { prepared, grants, updateId ->
+                    runtime.installPrepared(prepared, grants, updateId).also {
+                        pageManager().revokeExtension(updateId)
+                    }
+                },
+                ::installedChromeVersion,
+            )
+            var checked = 0
+            var updated = 0
+            var needsApproval = 0
+            var failed = 0
+            for (installed in candidates) {
+                checked += 1
+                when (val check = checkStoreUpdate(service, installed)) {
+                    StoreCheck.NoUpdate -> Unit
+                    StoreCheck.Failed -> failed += 1
+                    is StoreCheck.Available -> {
+                        val update = check.update
+                        var committed = false
+                        try {
+                            if (update.requiresPermissionApproval) {
+                                needsApproval += 1
+                                continue
+                            }
+                            write {
+                                publish(service.commit(update).summary())
+                            }
+                            committed = true
+                            updated += 1
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            failed += 1
+                        } finally {
+                            if (!committed) update.discard()
+                        }
+                    }
+                }
+            }
+            return StoreUpdateRunSummary(
+                checked = checked,
+                updated = updated,
+                needsApproval = needsApproval,
+                failed = failed,
+            )
+        } finally {
+            importSlot.unlock()
+        }
+    }
+
+    private sealed interface StoreCheck {
+        data object NoUpdate : StoreCheck
+        data object Failed : StoreCheck
+        data class Available(val update: StoreUpdateService.Update) : StoreCheck
+    }
+
+    /**
+     * Bounded, cancellation-safe store check. A timeout or interrupt aborts the blocking check and
+     * discards any preview that raced past cancellation.
+     */
+    private suspend fun checkStoreUpdate(
+        service: StoreUpdateService,
+        installed: InstalledExtension,
+    ): StoreCheck {
+        val holder = AtomicReference<StoreUpdateService.Update?>()
+        val abandoned = AtomicBoolean(false)
+        fun abandonPreview() {
+            abandoned.set(true)
+            holder.getAndSet(null)?.discard()
+        }
+        return try {
+            val completed = withTimeoutOrNull(STORE_UPDATE_PACKAGE_TIMEOUT_MS) {
+                val update = runInterruptible(Dispatchers.IO) {
+                    service.check(installed).also { completedUpdate ->
+                        if (completedUpdate != null) {
+                            if (abandoned.get()) {
+                                completedUpdate.discard()
+                            } else {
+                                holder.set(completedUpdate)
+                                if (abandoned.get()) holder.getAndSet(null)?.discard()
+                            }
+                        }
+                    }
+                }
+                update to Unit
+            }
+            if (completed == null) {
+                abandonPreview()
+                StoreCheck.Failed
+            } else {
+                completed.first?.let(StoreCheck::Available) ?: StoreCheck.NoUpdate
+            }
+        } catch (cancelled: CancellationException) {
+            abandonPreview()
+            throw cancelled
+        } catch (_: Exception) {
+            abandonPreview()
+            StoreCheck.Failed
+        }
     }
 
     private fun requireCurrent(identity: ExtensionInstallation, generation: Long) {
@@ -312,10 +576,52 @@ internal class ManagerRepository private constructor(private val app: Context) {
         runtimeExecutionBridge?.closeSession(session)
     }
 
+    suspend fun listenRuntimeMessages(endpoint: String, context: String, enabled: Boolean): Boolean =
+        write { executionBridge().listenForMessages(endpoint, context, enabled) }
+
+    suspend fun listenRuntimePorts(endpoint: String, context: String, enabled: Boolean): Boolean =
+        write { executionBridge().listenForPorts(endpoint, context, enabled) }
+
+    suspend fun sendRuntimeMessage(endpoint: String, context: String, request: String): ExecutionMessageSend =
+        write { executionBridge().sendMessage(endpoint, context, request) }
+
+    suspend fun respondRuntimeMessage(
+        endpoint: String,
+        context: String,
+        requestToken: String,
+        response: String,
+    ): Boolean = write { executionBridge().respondToMessage(endpoint, context, requestToken, response) }
+
+    suspend fun runtimeMessageWithoutResponse(endpoint: String, context: String, requestToken: String): Boolean =
+        write { executionBridge().messageWithoutResponse(endpoint, context, requestToken) }
+
+    suspend fun connectRuntimePort(
+        origin: String,
+        context: String,
+        target: String,
+        name: String,
+    ): ExecutionPortOpen = write { executionBridge().connectPort(origin, context, target, name) }
+
+    suspend fun postRuntimePort(
+        endpoint: String,
+        context: String,
+        portToken: String,
+        message: String,
+    ): Boolean = write { executionBridge().postPortMessage(endpoint, context, portToken, message) }
+
+    suspend fun disconnectRuntimePort(endpoint: String, context: String, portToken: String): Boolean =
+        write { executionBridge().disconnectPort(endpoint, context, portToken) }
+
+    suspend fun drainRuntimeEvents(endpoint: String, context: String): List<ExecutionEvent> =
+        write { executionBridge().drainEvents(endpoint, context) }
+
     suspend fun closeRuntimeExecution() = write {
         synchronized(runtimeExecutionLock) {
             runtimeExecutionBridge?.close()
             runtimeExecutionBridge = null
+            // The Chrome binder is gone: every host session, endpoint, message peer and worker
+            // realm must die, but installed extensions and their storage stay intact.
+            if (runtimeHolder.isInitialized()) runtime.closeHostState()
         }
     }
 
@@ -339,10 +645,18 @@ internal class ManagerRepository private constructor(private val app: Context) {
         mutableExtensions.value = (extensions.value.filterNot { it.id == extension.id } + extension).sortedBy { it.id }
     }
 
-    private fun displayLocale(): Locale = app.resources.configuration.locales[0] ?: Locale.ENGLISH
+    private fun pageManager(): ExtensionPageManager =
+        ExtensionPageHost.manager() ?: pages.also(ExtensionPageHost::install)
+
+    private fun displayLocale(): Locale {
+        val locales = app.resources.configuration.locales
+        return if (locales.isEmpty) Locale.getDefault() else locales[0]
+    }
 
     private fun InstalledExtension.summary(): ManagedExtension {
         val display = ExtensionDisplayMetadata.resolve(manifestJson, resources, displayLocale())
+        val declarations = declaredPageKinds(manifestJson)
+        val availablePages = if (enabled && pagePolicy.allows(id)) declarations else emptySet()
         return ManagedExtension(
             id, display.name, manifest.version.text, manifest.manifestVersion, enabled,
             compatibility?.permissions?.toSet() ?: manifest.permissions,
@@ -350,8 +664,18 @@ internal class ManagerRepository private constructor(private val app: Context) {
             "${identity.installationId}:$generation", source,
             declaredHosts = compatibility?.declaredHostPatterns().orEmpty(),
             compatibilityGaps = compatibility?.compatibilityLabels().orEmpty(),
+            executablePermissions = manifest.permissions.sorted(),
+            optionalPermissions = compatibility?.optionalPermissions.orEmpty().distinct().sorted(),
+            unavailablePermissions = (compatibility?.permissions.orEmpty().toSet() - manifest.permissions).sorted(),
+            declaredPageKinds = declarations,
+            pageKinds = availablePages,
         )
     }
+
+    private fun declaredPageKinds(manifestJson: JsonObject): Set<ExtensionPageKind> =
+        ExtensionPageKind.entries.filterTo(linkedSetOf()) { kind ->
+            ExtensionPageManifest.declaration(manifestJson, kind) is ExtensionPageDeclarationResult.Declared
+        }
 
     private suspend fun <T> write(action: () -> T): T = withContext(Dispatchers.IO) {
         operations.withLock {
@@ -372,6 +696,9 @@ internal class ManagerRepository private constructor(private val app: Context) {
     companion object {
         const val MAX_INSTALLS = 64
         private const val IMPORT_TIMEOUT_MS = 90_000L
+        private const val MAX_STORE_UPDATES_PER_RUN = 8
+        private const val STORE_UPDATE_PACKAGE_TIMEOUT_MS = 120_000L
+        private const val APP_PAGE_PROFILE = "cem-app"
         const val PREVIEW_LIFETIME_MS = 5 * 60_000L
         @Volatile private var instance: ManagerRepository? = null
 

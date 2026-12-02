@@ -21,6 +21,8 @@ enum class DnrIssueCode {
     INVALID_TAB_ID,
     TAB_ID_NOT_SESSION,
     INVALID_KEY,
+    PERMISSION_DENIED,
+    NOT_FOUND,
     STORE_CONFLICT,
 }
 
@@ -56,6 +58,13 @@ class DnrValidationException(
 /** Result of an atomic ruleset mutation. A rejected mutation leaves the store unchanged. */
 sealed interface DnrStoreResult {
     data class Applied(val key: RulesetKey, val rules: List<DnrRule>) : DnrStoreResult
+
+    /** Result of [DnrRuleStore.replaceExtensionRules], which swaps several rulesets at once. */
+    data class AppliedBatch(
+        val extensionId: String,
+        val rulesetCount: Int,
+        val ruleCount: Int,
+    ) : DnrStoreResult
 
     data class Rejected(val issues: List<DnrIssue>) : DnrStoreResult
 }

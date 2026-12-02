@@ -84,8 +84,8 @@ android {
         applicationId = "dev.cem.probe"
         minSdk = 28
         targetSdk = 36
-        versionCode = 6
-        versionName = "0.7.0"
+        versionCode = 7
+        versionName = "0.8.0"
         testInstrumentationRunner = "dev.cem.tests.InstallationSmoke"
 
         ndk {

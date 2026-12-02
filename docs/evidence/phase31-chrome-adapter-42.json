@@ -1,0 +1,711 @@
+{
+  "schema_version": "1.0",
+  "tool": {
+    "name": "chrome_adapter.py",
+    "mode": "offline-dex-evidence",
+    "schema": "cem-chrome-adapter-evidence"
+  },
+  "generated_at": "2026-12-02T15:27:30Z",
+  "environment": {
+    "platform": "win32",
+    "python": "3.11.11",
+    "os_name": "nt"
+  },
+  "tools": {
+    "aapt": {
+      "status": "disabled",
+      "version": null
+    },
+    "apksigner": {
+      "status": "disabled",
+      "version": null
+    },
+    "java": {
+      "status": "disabled",
+      "version": null
+    }
+  },
+  "catalog": {
+    "package": "com.android.chrome",
+    "adapterId": "CHROME_158",
+    "verifiedSdk": 37,
+    "arm64": "arm64-v8a",
+    "signerSha256": "f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83",
+    "builds": [
+      {
+        "versionCode": 812704204,
+        "versionName": "158.0.8127.42",
+        "menu": {
+          "activity": "org.chromium.chrome.browser.ChromeTabbedActivity",
+          "tab": "org.chromium.chrome.browser.tab.Tab",
+          "tabProvider": "org.chromium.chrome.browser.ActivityTabProvider",
+          "propertyModel": "org.chromium.ui.modelutil.PropertyModel",
+          "gurl": "org.chromium.url.GURL",
+          "tabUrl": "getUrl",
+          "gurlCanonical": "k",
+          "helper": "wx0",
+          "keySet": "sx0",
+          "listItem": "zxf",
+          "theme": "tx0",
+          "delegateBase": "jy0",
+          "modelList": "ayf",
+          "delegateCreate": "i2",
+          "menuAction": "S2",
+          "menuActionParam": "ogh",
+          "buildBase": "a",
+          "buildBaseReturn": "yul",
+          "buildModel": "a",
+          "buildList": "f",
+          "createStandardItem": "n",
+          "setObject": "s",
+          "providerGet": "f",
+          "tabIsIncognito": "isIncognito",
+          "listSize": "size",
+          "listGet": "get",
+          "listAdd": "add",
+          "themeField": "q",
+          "tabProviderField": "c",
+          "contextField": "a",
+          "modelDataField": "b",
+          "itemTypeField": "a",
+          "itemModelField": "b",
+          "idKeyField": "a",
+          "titleKeyField": "b",
+          "iconKeyField": "l"
+        },
+        "host": {
+          "hostIdClass": "tsb",
+          "tabDestroy": "BOOL_TO_INT"
+        }
+      },
+      {
+        "versionCode": 812710704,
+        "versionName": "158.0.8127.107",
+        "menu": {
+          "activity": "org.chromium.chrome.browser.ChromeTabbedActivity",
+          "tab": "org.chromium.chrome.browser.tab.Tab",
+          "tabProvider": "org.chromium.chrome.browser.ActivityTabProvider",
+          "propertyModel": "org.chromium.ui.modelutil.PropertyModel",
+          "gurl": "org.chromium.url.GURL",
+          "tabUrl": "getUrl",
+          "gurlCanonical": "k",
+          "helper": "wx0",
+          "keySet": "sx0",
+          "listItem": "cyf",
+          "theme": "tx0",
+          "delegateBase": "jy0",
+          "modelList": "dyf",
+          "delegateCreate": "i2",
+          "menuAction": "S2",
+          "menuActionParam": "rgh",
+          "buildBase": "a",
+          "buildBaseReturn": "bvl",
+          "buildModel": "a",
+          "buildList": "f",
+          "createStandardItem": "n",
+          "setObject": "s",
+          "providerGet": "f",
+          "tabIsIncognito": "isIncognito",
+          "listSize": "size",
+          "listGet": "get",
+          "listAdd": "add",
+          "themeField": "q",
+          "tabProviderField": "c",
+          "contextField": "a",
+          "modelDataField": "b",
+          "itemTypeField": "a",
+          "itemModelField": "b",
+          "idKeyField": "a",
+          "titleKeyField": "b",
+          "iconKeyField": "l"
+        },
+        "host": {
+          "hostIdClass": "wsb",
+          "tabDestroy": "BOOL_TO_INT"
+        }
+      }
+    ]
+  },
+  "builds": [
+    {
+      "label": "158.0.8127.42/812704204",
+      "identity": {
+        "package_name": "com.android.chrome",
+        "version_name": "158.0.8127.42",
+        "version_code": 812704204,
+        "signers": [
+          "f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83"
+        ],
+        "signerMatchesCatalog": true,
+        "signaturesVerified": true,
+        "splits": [
+          "",
+          "chrome",
+          "config.en",
+          "config.ja",
+          "config.zh",
+          "on_demand"
+        ],
+        "arm64": true,
+        "identitySource": "imported-static-audit",
+        "identityEvidence": {
+          "kind": "imported-static-audit",
+          "file": "play-stable-158.0.8127.42-arm64-static.json",
+          "sha256": "0cf92be9d41818e6ea6c8df4f708382aa6c47c7b118af9784a84df630dfa5426",
+          "note": "Identity facts were recorded by an earlier signed-APK audit; this run re-parsed DEX only and did not re-verify signatures."
+        }
+      },
+      "files": [
+        {
+          "name": "base-classes.dex",
+          "size": 3681740,
+          "sha256": "d72fc4a52cc0a52b8e00fd5ac54d88bf0cc954ad7b74e346311eeedbabe01973"
+        },
+        {
+          "name": "base-assets_webapk8.dex",
+          "size": 12756,
+          "sha256": "91dc43b403df8e72477e81c2800c75afcd276515e8ce1e9bff08dd5d28abfced"
+        },
+        {
+          "name": "split_chrome-classes.dex",
+          "size": 8382008,
+          "sha256": "c9cafae125d90dc1bb8ff7bb7804792f70ccde758631e9f0f54d037d5df9ac60"
+        },
+        {
+          "name": "split_on_demand-classes.dex",
+          "size": 6952672,
+          "sha256": "fe27f88219ddfee7cf721c49cd442ab97feb0c104299250b6778e0228e5eaae5"
+        }
+      ],
+      "dex": {
+        "status": "ok",
+        "entries": [
+          {
+            "name": "base-classes.dex",
+            "status": "ok",
+            "warnings": [],
+            "classCount": 6215,
+            "dexVersion": "039"
+          },
+          {
+            "name": "base-assets_webapk8.dex",
+            "status": "ok",
+            "warnings": [],
+            "classCount": 28,
+            "dexVersion": "039"
+          },
+          {
+            "name": "split_chrome-classes.dex",
+            "status": "ok",
+            "warnings": [],
+            "classCount": 15414,
+            "dexVersion": "039"
+          },
+          {
+            "name": "split_on_demand-classes.dex",
+            "status": "ok",
+            "warnings": [],
+            "classCount": 12117,
+            "dexVersion": "039"
+          }
+        ],
+        "warnings": []
+      },
+      "adapterEvidence": "VERIFIED",
+      "menu": {
+        "status": "resolved",
+        "profile": {
+          "activity": "org.chromium.chrome.browser.ChromeTabbedActivity",
+          "tab": "org.chromium.chrome.browser.tab.Tab",
+          "tabProvider": "org.chromium.chrome.browser.ActivityTabProvider",
+          "propertyModel": "org.chromium.ui.modelutil.PropertyModel",
+          "gurl": "org.chromium.url.GURL",
+          "tabUrl": "getUrl",
+          "gurlCanonical": "k",
+          "helper": "wx0",
+          "keySet": "sx0",
+          "listItem": "zxf",
+          "theme": "tx0",
+          "delegateBase": "jy0",
+          "modelList": "ayf",
+          "delegateCreate": "i2",
+          "menuAction": "S2",
+          "menuActionParam": "ogh",
+          "buildBase": "a",
+          "buildBaseReturn": "yul",
+          "buildModel": "a",
+          "buildList": "f",
+          "createStandardItem": "n",
+          "setObject": "s",
+          "providerGet": "f",
+          "tabIsIncognito": "isIncognito",
+          "listSize": "size",
+          "listGet": "get",
+          "listAdd": "add",
+          "themeField": "q",
+          "tabProviderField": "c",
+          "contextField": "a",
+          "modelDataField": "b",
+          "itemTypeField": "a",
+          "itemModelField": "b",
+          "idKeyField": "a",
+          "titleKeyField": "b",
+          "iconKeyField": "l"
+        },
+        "checks": [
+          {
+            "anchor": "menuAction",
+            "found": "S2",
+            "ok": true,
+            "expected": "S2"
+          },
+          {
+            "anchor": "menuActionParam",
+            "found": "ogh",
+            "ok": true,
+            "expected": "ogh"
+          },
+          {
+            "anchor": "activity",
+            "found": "org.chromium.chrome.browser.ChromeTabbedActivity",
+            "ok": true,
+            "expected": "org.chromium.chrome.browser.ChromeTabbedActivity"
+          },
+          {
+            "anchor": "delegateCreate",
+            "found": "i2",
+            "ok": true,
+            "expected": "i2"
+          },
+          {
+            "anchor": "delegateBase",
+            "found": "jy0",
+            "ok": true,
+            "expected": "jy0"
+          },
+          {
+            "anchor": "helper",
+            "found": "wx0",
+            "ok": true,
+            "expected": "wx0"
+          },
+          {
+            "anchor": "buildBase",
+            "found": "a",
+            "ok": true,
+            "expected": "a"
+          },
+          {
+            "anchor": "buildBaseReturn",
+            "found": "yul",
+            "ok": true,
+            "expected": "yul"
+          },
+          {
+            "anchor": "buildModel",
+            "found": "a",
+            "ok": true,
+            "expected": "a"
+          },
+          {
+            "anchor": "theme",
+            "found": "tx0",
+            "ok": true,
+            "expected": "tx0"
+          },
+          {
+            "anchor": "themeField",
+            "found": "q",
+            "ok": true,
+            "expected": "q"
+          },
+          {
+            "anchor": "tabProvider",
+            "found": "org.chromium.chrome.browser.ActivityTabProvider",
+            "ok": true,
+            "expected": "org.chromium.chrome.browser.ActivityTabProvider"
+          },
+          {
+            "anchor": "tabProviderField",
+            "found": "c",
+            "ok": true,
+            "expected": "c"
+          },
+          {
+            "anchor": "contextField",
+            "found": "a",
+            "ok": true,
+            "expected": "a"
+          },
+          {
+            "anchor": "buildList",
+            "found": "f",
+            "ok": true,
+            "expected": "f"
+          },
+          {
+            "anchor": "modelList",
+            "found": "ayf",
+            "ok": true,
+            "expected": "ayf"
+          },
+          {
+            "anchor": "listSize",
+            "found": "size",
+            "ok": true,
+            "expected": "size"
+          },
+          {
+            "anchor": "listGet",
+            "found": "get",
+            "ok": true,
+            "expected": "get"
+          },
+          {
+            "anchor": "listAdd",
+            "found": "add",
+            "ok": true,
+            "expected": "add"
+          },
+          {
+            "anchor": "createStandardItem",
+            "found": "n",
+            "ok": true,
+            "expected": "n"
+          },
+          {
+            "anchor": "listItem",
+            "found": "zxf",
+            "ok": true,
+            "expected": "zxf"
+          },
+          {
+            "anchor": "itemTypeField",
+            "found": "a",
+            "ok": true,
+            "expected": "a"
+          },
+          {
+            "anchor": "itemModelField",
+            "found": "b",
+            "ok": true,
+            "expected": "b"
+          },
+          {
+            "anchor": "buildModelShape",
+            "found": "a[]->Lorg/chromium/ui/modelutil/PropertyModel;",
+            "ok": true
+          },
+          {
+            "anchor": "keySet",
+            "found": "sx0",
+            "ok": true,
+            "expected": "sx0"
+          },
+          {
+            "anchor": "key.a",
+            "found": "dvl",
+            "ok": true
+          },
+          {
+            "anchor": "key.b",
+            "found": "fvl",
+            "ok": true
+          },
+          {
+            "anchor": "key.l",
+            "found": "fvl",
+            "ok": true
+          },
+          {
+            "anchor": "idKeyField",
+            "found": "a",
+            "ok": true,
+            "expected": "a"
+          },
+          {
+            "anchor": "titleKeyField",
+            "found": "b",
+            "ok": true,
+            "expected": "b"
+          },
+          {
+            "anchor": "iconKeyField",
+            "found": "l",
+            "ok": true,
+            "expected": "l"
+          },
+          {
+            "anchor": "setObject",
+            "found": "s",
+            "ok": true,
+            "expected": "s"
+          },
+          {
+            "anchor": "modelDataField",
+            "found": "b",
+            "ok": true,
+            "expected": "b"
+          },
+          {
+            "anchor": "providerGet",
+            "found": "f",
+            "ok": true,
+            "expected": "f"
+          },
+          {
+            "anchor": "tabIsIncognito",
+            "found": "isIncognito",
+            "ok": true,
+            "expected": "isIncognito"
+          },
+          {
+            "anchor": "tab",
+            "found": "org.chromium.chrome.browser.tab.Tab",
+            "ok": true,
+            "expected": "org.chromium.chrome.browser.tab.Tab"
+          },
+          {
+            "anchor": "tabUrl",
+            "found": "getUrl",
+            "ok": true,
+            "expected": "getUrl"
+          },
+          {
+            "anchor": "gurlCanonical",
+            "found": "k",
+            "ok": true,
+            "expected": "k"
+          }
+        ],
+        "keySetCandidates": {
+          "count": 54,
+          "names": [
+            "ebf",
+            "ibh",
+            "a72",
+            "ahj",
+            "ai9",
+            "ait",
+            "ajt",
+            "arr",
+            "avg",
+            "bgq",
+            "bh6",
+            "bi3",
+            "bll",
+            "ehp",
+            "eke",
+            "fau",
+            "for",
+            "ftl",
+            "fxd",
+            "hpr",
+            "j4j",
+            "l13",
+            "l83",
+            "m42",
+            "m93",
+            "mii",
+            "o0h",
+            "p0t",
+            "q8r",
+            "qb1",
+            "qis",
+            "qsc"
+          ],
+          "truncated": true
+        },
+        "warnings": [],
+        "catalogMatch": true
+      },
+      "host": {
+        "status": "resolved",
+        "profile": {
+          "hostIdClass": "tsb",
+          "tabDestroy": "BOOL_TO_INT"
+        },
+        "checks": [
+          {
+            "anchor": "tab.show",
+            "found": "org.chromium.chrome.browser.tab.TabImpl.show(I)V",
+            "ok": true,
+            "expected": "org.chromium.chrome.browser.tab.TabImpl.show(I)V"
+          },
+          {
+            "anchor": "tab.destroyInternal",
+            "found": "BOOL_TO_INT",
+            "ok": true
+          },
+          {
+            "anchor": "tab.isDestroyed",
+            "found": "org.chromium.chrome.browser.tab.TabImpl.isDestroyed()Z",
+            "ok": true,
+            "expected": "org.chromium.chrome.browser.tab.TabImpl.isDestroyed()Z"
+          },
+          {
+            "anchor": "tab.getId",
+            "found": "org.chromium.chrome.browser.tab.TabImpl.getId()I",
+            "ok": true,
+            "expected": "org.chromium.chrome.browser.tab.TabImpl.getId()I"
+          },
+          {
+            "anchor": "tab.getWebContents",
+            "found": "org.chromium.chrome.browser.tab.TabImpl.getWebContents()Lorg/chromium/content_public/browser/WebContents;",
+            "ok": true,
+            "expected": "org.chromium.chrome.browser.tab.TabImpl.getWebContents()Lorg/chromium/content_public/browser/WebContents;"
+          },
+          {
+            "anchor": "tab.getProfile",
+            "found": "org.chromium.chrome.browser.tab.TabImpl.getProfile()Lorg/chromium/chrome/browser/profiles/Profile;",
+            "ok": true,
+            "expected": "org.chromium.chrome.browser.tab.TabImpl.getProfile()Lorg/chromium/chrome/browser/profiles/Profile;"
+          },
+          {
+            "anchor": "tab.isIncognito",
+            "found": "org.chromium.chrome.browser.tab.TabImpl.isIncognito()Z",
+            "ok": true,
+            "expected": "org.chromium.chrome.browser.tab.TabImpl.isIncognito()Z"
+          },
+          {
+            "anchor": "profile.isOffTheRecord",
+            "found": "org.chromium.chrome.browser.profiles.Profile.isOffTheRecord()Z",
+            "ok": true,
+            "expected": "org.chromium.chrome.browser.profiles.Profile.isOffTheRecord()Z"
+          },
+          {
+            "anchor": "contents.isIncognito",
+            "found": "org.chromium.content_public.browser.WebContents.isIncognito()Z",
+            "ok": true,
+            "expected": "org.chromium.content_public.browser.WebContents.isIncognito()Z"
+          },
+          {
+            "anchor": "contents.isDestroyed",
+            "found": "org.chromium.content_public.browser.WebContents.isDestroyed()Z",
+            "ok": true,
+            "expected": "org.chromium.content_public.browser.WebContents.isDestroyed()Z"
+          },
+          {
+            "anchor": "contents.getMainFrame",
+            "found": "org.chromium.content_public.browser.WebContents.getMainFrame()Lorg/chromium/content_public/browser/RenderFrameHost;",
+            "ok": true,
+            "expected": "org.chromium.content_public.browser.WebContents.getMainFrame()Lorg/chromium/content_public/browser/RenderFrameHost;"
+          },
+          {
+            "anchor": "observer.getFromWebContents",
+            "found": "org.chromium.content.browser.webcontents.WebContentsObserverProxy.getFromWebContents(Lorg/chromium/content_public/browser/WebContents;)Lorg/chromium/content/browser/webcontents/WebContentsObserverProxy;",
+            "ok": true,
+            "expected": "org.chromium.content.browser.webcontents.WebContentsObserverProxy.getFromWebContents(Lorg/chromium/content_public/browser/WebContents;)Lorg/chromium/content/browser/webcontents/WebContentsObserverProxy;"
+          },
+          {
+            "anchor": "observer.titleWasSet",
+            "found": "org.chromium.content.browser.webcontents.WebContentsObserverProxy.titleWasSet(Ljava/lang/String;)V",
+            "ok": true,
+            "expected": "org.chromium.content.browser.webcontents.WebContentsObserverProxy.titleWasSet(Ljava/lang/String;)V"
+          },
+          {
+            "anchor": "observer.didStartNavigation",
+            "found": "org.chromium.content.browser.webcontents.WebContentsObserverProxy.didStartNavigationInPrimaryMainFrame(Lorg/chromium/content_public/browser/NavigationHandle;)V",
+            "ok": true,
+            "expected": "org.chromium.content.browser.webcontents.WebContentsObserverProxy.didStartNavigationInPrimaryMainFrame(Lorg/chromium/content_public/browser/NavigationHandle;)V"
+          },
+          {
+            "anchor": "observer.didFinishNavigation",
+            "found": "org.chromium.content.browser.webcontents.WebContentsObserverProxy.didFinishNavigationInPrimaryMainFrame(Lorg/chromium/content_public/browser/NavigationHandle;)V",
+            "ok": true,
+            "expected": "org.chromium.content.browser.webcontents.WebContentsObserverProxy.didFinishNavigationInPrimaryMainFrame(Lorg/chromium/content_public/browser/NavigationHandle;)V"
+          },
+          {
+            "anchor": "observer.primaryPageChanged",
+            "found": "org.chromium.content.browser.webcontents.WebContentsObserverProxy.primaryPageChanged(Lorg/chromium/content_public/browser/Page;)V",
+            "ok": true,
+            "expected": "org.chromium.content.browser.webcontents.WebContentsObserverProxy.primaryPageChanged(Lorg/chromium/content_public/browser/Page;)V"
+          },
+          {
+            "anchor": "observer.documentLoaded",
+            "found": "org.chromium.content.browser.webcontents.WebContentsObserverProxy.documentLoadedInPrimaryMainFrame(Lorg/chromium/content_public/browser/Page;III)V",
+            "ok": true,
+            "expected": "org.chromium.content.browser.webcontents.WebContentsObserverProxy.documentLoadedInPrimaryMainFrame(Lorg/chromium/content_public/browser/Page;III)V"
+          },
+          {
+            "anchor": "observer.webContentsDestroyed",
+            "found": "org.chromium.content.browser.webcontents.WebContentsObserverProxy.webContentsDestroyed()V",
+            "ok": true,
+            "expected": "org.chromium.content.browser.webcontents.WebContentsObserverProxy.webContentsDestroyed()V"
+          },
+          {
+            "anchor": "observer.renderProcessGone",
+            "found": "org.chromium.content.browser.webcontents.WebContentsObserverProxy.primaryMainFrameRenderProcessGone(I)V",
+            "ok": true,
+            "expected": "org.chromium.content.browser.webcontents.WebContentsObserverProxy.primaryMainFrameRenderProcessGone(I)V"
+          },
+          {
+            "anchor": "observer.renderFrameCreated",
+            "found": "org.chromium.content.browser.webcontents.WebContentsObserverProxy.renderFrameCreated(II)V",
+            "ok": true,
+            "expected": "org.chromium.content.browser.webcontents.WebContentsObserverProxy.renderFrameCreated(II)V"
+          },
+          {
+            "anchor": "observer.renderFrameDeleted",
+            "found": "org.chromium.content.browser.webcontents.WebContentsObserverProxy.renderFrameDeleted(II)V",
+            "ok": true,
+            "expected": "org.chromium.content.browser.webcontents.WebContentsObserverProxy.renderFrameDeleted(II)V"
+          },
+          {
+            "anchor": "frame.descendants",
+            "found": "org.chromium.content_public.browser.RenderFrameHost.c()Ljava/util/List;",
+            "ok": true,
+            "expected": "org.chromium.content_public.browser.RenderFrameHost.c()Ljava/util/List;"
+          },
+          {
+            "anchor": "frame.isIncognito",
+            "found": "org.chromium.content_public.browser.RenderFrameHost.isIncognito()Z",
+            "ok": true,
+            "expected": "org.chromium.content_public.browser.RenderFrameHost.isIncognito()Z"
+          },
+          {
+            "anchor": "frame.executeJavaScriptInIsolatedWorld",
+            "found": "org.chromium.content_public.browser.RenderFrameHost.executeJavaScriptInIsolatedWorld(Ljava/lang/String;Lorg/chromium/content_public/browser/JavaScriptCallback;)V",
+            "ok": true,
+            "expected": "org.chromium.content_public.browser.RenderFrameHost.executeJavaScriptInIsolatedWorld(Ljava/lang/String;Lorg/chromium/content_public/browser/JavaScriptCallback;)V"
+          },
+          {
+            "anchor": "hostId",
+            "found": "tsb.a:I,b:I",
+            "ok": true,
+            "expected": "tsb.a:I,b:I"
+          },
+          {
+            "anchor": "impl.committedGurl",
+            "found": "org.chromium.content.browser.framehost.RenderFrameHostImpl.e()Lorg/chromium/url/GURL;",
+            "ok": true,
+            "expected": "org.chromium.content.browser.framehost.RenderFrameHostImpl.e()Lorg/chromium/url/GURL;"
+          },
+          {
+            "anchor": "gurl.constructor",
+            "found": "GURL(String)",
+            "ok": true
+          },
+          {
+            "anchor": "gurl.canonical",
+            "found": "org.chromium.url.GURL.k()Ljava/lang/String;",
+            "ok": true,
+            "expected": "org.chromium.url.GURL.k()Ljava/lang/String;"
+          }
+        ],
+        "warnings": [],
+        "catalogMatch": true
+      },
+      "warnings": []
+    }
+  ],
+  "limitations": [
+    "Static, offline analysis only. APKs are not installed, loaded, extracted, or executed; no DEX bytecode runs and no APK archive is written to disk.",
+    "aapt/apksigner are optional external tools. Package/signature evidence is unknown when they are unavailable; nothing is inferred.",
+    "Certificate matching compares with the adapter catalog signer only. It does not prove Google Play provenance or signer lineage.",
+    "Anchor names are R8 artifacts pinned to exact signed builds. Structural discovery is evidence for review, not a license to apply the profile to another build.",
+    "Ambiguous R8 anchors (key-set class and source-named GURL/Tab accessors) are verified against audited names; key-set candidates are reported separately and are not claimed unique.",
+    "Adapter support is structural. It does not enable extension execution, which remains independently gated.",
+    "DEX mode imports identity facts from a previous signed-APK audit or caller arguments; it does not itself verify signatures, ABI, or split completeness."
+  ]
+}
