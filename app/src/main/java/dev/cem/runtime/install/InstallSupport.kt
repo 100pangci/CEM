@@ -15,6 +15,9 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import dev.cem.runtime.manifest.ExtensionManifest
+import dev.cem.runtime.manifest.InstallContentScript
+import dev.cem.runtime.manifest.InstallManifestParseResult
+import dev.cem.runtime.manifest.InstallableManifest
 import dev.cem.runtime.manifest.ManifestParseResult
 import dev.cem.runtime.manifest.ManifestParser
 
@@ -38,16 +41,35 @@ internal object InstallSupport {
     private val PUBLIC_KEY_ALGORITHMS = listOf("RSA", "EC")
 
     internal data class ParsedManifest(
+        /** The executable subset handed to the scheduler and permission checks. */
         val manifest: ExtensionManifest,
+        /** The validated raw manifest tree retained for `getManifest`. */
         val manifestJson: JsonObject,
+        /** Full install-time compatibility view, including unsupported declarations. */
+        val installable: InstallableManifest,
     )
 
     /**
-     * Parses a manifest snapshot with the shared MV3 parser and re-reads it as a
-     * JSON object for `getManifest`. The byte and character limits are applied
-     * before the parser starts.
+     * Parses a manifest snapshot with the installation-compatible MV3 view.
+     *
+     * Installation accepts structurally valid packages even when they declare
+     * features CEM cannot execute. Only [InstallableManifest.runtimeManifest] is
+     * exposed to the scheduler and to storage-only permission grants, so a
+     * declaration never expands real authority. The raw, validated tree is kept
+     * for consent/diagnostics and for `getManifest`.
+     *
+     * [allowLegacyFallback] must be true **only** when reopening a snapshot
+     * written by the Phase 1/2 in-memory format or an old state schema. Such
+     * snapshots were only written after the strict execution parser accepted
+     * them, so the fallback keeps existing installations loadable. New imports
+     * always pass false: the installation validator's rejection is final and
+     * cannot be bypassed through the old parser.
      */
-    fun parseManifest(bytes: ByteArray, limits: InstallLimits): ParsedManifest {
+    fun parseManifest(
+        bytes: ByteArray,
+        limits: InstallLimits,
+        allowLegacyFallback: Boolean = false,
+    ): ParsedManifest {
         if (bytes.size > limits.maxManifestBytes) {
             throw InstallException(
                 InstallFailure.LIMIT_EXCEEDED,
@@ -55,34 +77,86 @@ internal object InstallSupport {
             )
         }
         val text = decodeUtf8(bytes, InstallFailure.MANIFEST_REJECTED, "manifest.json")
-        val result = ManifestParser.parse(text)
-        if (result is ManifestParseResult.Rejected) {
-            throw InstallException(
-                InstallFailure.MANIFEST_REJECTED,
-                "manifest.json was rejected by the MV3 validator",
-                manifestIssues = result.issues,
-            )
+        when (val result = ManifestParser.parseForInstallation(text)) {
+            is InstallManifestParseResult.Accepted -> {
+                val installable = result.manifest
+                return ParsedManifest(
+                    installable.runtimeManifest,
+                    installable.rawManifest,
+                    installable,
+                )
+            }
+            is InstallManifestParseResult.Rejected -> {
+                if (allowLegacyFallback) {
+                    val strict = ManifestParser.parse(text)
+                    if (strict is ManifestParseResult.Accepted) {
+                        val raw = parseRawJson(text)
+                        return ParsedManifest(
+                            strict.manifest,
+                            raw,
+                            compatibilityForStrict(strict.manifest, raw),
+                        )
+                    }
+                }
+                throw InstallException(
+                    InstallFailure.MANIFEST_REJECTED,
+                    "manifest.json was rejected by the MV3 installation validator",
+                    manifestIssues = result.issues,
+                )
+            }
         }
-        val json = try {
-            MANIFEST_JSON.parseToJsonElement(text)
-        } catch (exception: SerializationException) {
-            throw InstallException(
-                InstallFailure.MANIFEST_REJECTED,
-                "manifest.json is not valid JSON",
-                exception,
-            )
-        } catch (exception: IllegalArgumentException) {
-            throw InstallException(
-                InstallFailure.MANIFEST_REJECTED,
-                "manifest.json is not valid JSON",
-                exception,
-            )
-        } as? JsonObject ?: throw InstallException(
-            InstallFailure.MANIFEST_REJECTED,
-            "manifest.json root must be a JSON object",
-        )
-        return ParsedManifest((result as ManifestParseResult.Accepted).manifest, json)
     }
+
+    private fun parseRawJson(text: String): JsonObject = try {
+        MANIFEST_JSON.parseToJsonElement(text) as? JsonObject
+            ?: throw InstallException(
+                InstallFailure.MANIFEST_REJECTED,
+                "manifest.json root must be a JSON object",
+            )
+    } catch (exception: SerializationException) {
+        throw InstallException(
+            InstallFailure.MANIFEST_REJECTED,
+            "manifest.json is not valid JSON",
+            exception,
+        )
+    } catch (exception: IllegalArgumentException) {
+        throw InstallException(
+            InstallFailure.MANIFEST_REJECTED,
+            "manifest.json is not valid JSON",
+            exception,
+        )
+    }
+
+    /**
+     * Compatibility view for a manifest accepted by the legacy strict parser.
+     * Used only as a forward-compatibility fallback for stored snapshots.
+     */
+    private fun compatibilityForStrict(
+        manifest: ExtensionManifest,
+        raw: JsonObject,
+    ): InstallableManifest = InstallableManifest(
+        manifestVersion = manifest.manifestVersion,
+        name = manifest.name,
+        version = manifest.version,
+        permissions = manifest.permissions.sorted(),
+        optionalPermissions = emptyList(),
+        hostPermissions = emptyList(),
+        optionalHostPermissions = emptyList(),
+        declaredContentScripts = manifest.contentScripts.mapIndexed { index, script ->
+            InstallContentScript(
+                index = index,
+                path = "$.content_scripts[$index]",
+                executable = script,
+                unsupported = emptyList(),
+            )
+        },
+        runtimeManifest = manifest,
+        key = manifest.key,
+        icons = manifest.icons,
+        rawManifest = raw,
+        unsupported = emptyList(),
+        hasUnknownTopLevelDeclarations = false,
+    )
 
     /**
      * Validates and returns the request/grant intersection. A grant may only name
@@ -247,12 +321,13 @@ internal class BoundedCountingInputStream(
     private val maxBytes: Long,
     private val what: String,
 ) : InputStream() {
-    private var count: Long = 0L
+    var bytesRead: Long = 0L
+        private set
 
     override fun read(): Int {
         val value = delegate.read()
         if (value >= 0) {
-            count += 1
+            bytesRead += 1
             checkLimit()
         }
         return value
@@ -261,7 +336,7 @@ internal class BoundedCountingInputStream(
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         val read = delegate.read(buffer, offset, length)
         if (read > 0) {
-            count += read
+            bytesRead += read
             checkLimit()
         }
         return read
@@ -272,7 +347,7 @@ internal class BoundedCountingInputStream(
     override fun close() = delegate.close()
 
     private fun checkLimit() {
-        if (count > maxBytes) {
+        if (bytesRead > maxBytes) {
             throw InstallException(
                 InstallFailure.LIMIT_EXCEEDED,
                 "$what exceeds the $maxBytes byte limit",

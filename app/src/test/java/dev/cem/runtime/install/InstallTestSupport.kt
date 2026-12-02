@@ -2,6 +2,9 @@ package dev.cem.runtime.install
 
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
+import java.nio.file.Files
+import java.nio.file.Path
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.util.Base64
@@ -177,6 +180,33 @@ internal fun installBytes(
     granted: Set<String> = emptySet(),
     updateId: String? = null,
 ): InstalledExtension = store.installZip(ByteArrayInputStream(bytes), granted, updateId)
+
+/**
+ * Writes the Phase 1/2 in-memory `CEMSNAP1` format so tests can prove that a
+ * Phase 3 store still loads existing installations.
+ */
+internal fun writeLegacySnapshot(target: Path, files: Map<String, ByteArray>) {
+    val body = ByteArrayOutputStream()
+    DataOutputStream(body).use { data ->
+        data.write("CEMSNAP1".toByteArray(Charsets.US_ASCII))
+        data.writeInt(1)
+        data.writeInt(files.size)
+        for ((path, bytes) in files) {
+            val pathBytes = path.toByteArray(Charsets.UTF_8)
+            data.writeInt(pathBytes.size)
+            data.write(pathBytes)
+            data.writeInt(bytes.size)
+            data.writeInt(CRC32().apply { update(bytes) }.value.toInt())
+            data.write(bytes)
+        }
+    }
+    val bodyBytes = body.toByteArray()
+    val trailer = CRC32().apply { update(bodyBytes) }.value.toInt()
+    val output = ByteArrayOutputStream(bodyBytes.size + 4)
+    output.write(bodyBytes)
+    DataOutputStream(output).use { it.writeInt(trailer) }
+    Files.write(target, output.toByteArray())
+}
 
 internal fun assertInstallFailure(
     vararg expected: InstallFailure,

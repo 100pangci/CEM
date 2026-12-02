@@ -1,4 +1,15 @@
-# 架构：先测宿主能力，再建设运行时
+# 架构：扩展平台与宿主能力分层
+
+## Phase 3.0：独立平台与宿主接入并行
+
+- [公共架构契约](PHASE3_CONTRACTS.md)定义管理进程的数据所有权，以及安装身份、授权、资源和宿主证据的边界。`contract/` 已共享 Runtime 与 RPC 身份；Java 观察仍保留不同类型，避免把浏览器对象的观测标识实际当成授权凭据。
+- Runtime IPC 单独版本化；文档地址含 Session、Profile、Frame 和 Document。同一文档同一扩展的不同注入阶段复用端点 token。稳定 Profile 分区尚没有可信 Android 映射，管理进程不会把旧的共享存储分区交给第一个来报到的 Profile；旧数据保留。
+- Capability Registry 按操作、依赖和场景协商；生产协商要求精确 Chrome 构建、场景和证据。管理端给本地已存在的实现标注 `IMPLEMENTED`，不将其推广为 Host 支持。
+- API 分发器仅接受 Runtime 已校验的上下文，使用已注册 handler 和授权表。独立消息与资源授权模块不拥有浏览器连接；不能以其独立测试替代真实 Origin、IPC 或 Chrome 运行时绑定。
+- 安装快照是文件化不可变对象。新格式 CEMSNAP2 对每个条目保存 SHA-256，读取时按偏移、长度校验后才返回；旧 CEMSNAP1 继续按 CRC 读取。新导入严格使用安装兼容清单解析；旧解析回退只用于已有的旧格式快照。
+- 独立模块按数据所有权分层：`runtime/api`（已注册 Dispatcher 与生成声明）、`runtime/permissions`、`runtime/messaging`（内部 Request/Port，不含 Transport）、`runtime/worker`（可注入后端的生命周期状态机）、`runtime/resource`（逻辑扩展路径）、`network/dnr`（结构化请求的规则引擎）。它们都不创建线程、不打开套接字、不读取 Chrome 或 Android 状态；宿主必须提供可信输入并自行执行结果。
+- `CompatibilityReportTest` 将正式注册的 Runtime 路由、Capability Registry 和固定 Schema 交叉核对，生成 `compatibility.json` 作为构建产物。该报告是 Dispatcher 事实，不代表 Chrome 可执行。
+- `tools/generate_schema_inventory.py` 从固定 Chromium revision 的 JSON/WebIDL 与 feature 文件生成 catalog、TypeScript 声明和 Kotlin 元数据；所有条目为 `DECLARED_NOT_IMPLEMENTED`，生成结果与固定输入一同校验。
 
 ## Phase 2：签名安装与独立执行实验
 

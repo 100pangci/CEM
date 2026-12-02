@@ -42,7 +42,7 @@ class RuntimeFixtureTest {
     private val sourceContexts = mutableMapOf<RuntimeEndpoint, RuntimeContext>()
 
     private fun contextFor(observation: DocumentObservation) = RuntimeContext(
-        observation.session, observation.frame, observation.document, UUID.randomUUID(),
+        observation.session, observation.profile, observation.frame, observation.document, UUID.randomUUID(),
     )
 
     private fun bind(runtime: ExtensionRuntime, endpoint: RuntimeEndpoint, observation: DocumentObservation) {
@@ -218,6 +218,42 @@ class RuntimeFixtureTest {
         assertTrue(installed.grantedPermissions.isEmpty())
         assertEquals(JsonPrimitive(1), LocalStorage(base.resolve("data"))
             .get(dev.cem.runtime.storage.StoragePartition(partition, installed.id))["value"])
+    }
+
+    @Test
+    fun scriptBatchesAreBoundedBeforeResourceReads() {
+        newRuntime().use { runtime ->
+            val extension = runtime.installZip(syntheticZip("bounded-scripts"))
+            runtime.setEnabled(extension.id, true)
+            val document = checkNotNull(runtime.openDocument(observation()))
+            val failure = org.junit.Assert.assertThrows(dev.cem.runtime.install.InstallException::class.java) {
+                runtime.phase(document, RunAt.DOCUMENT_IDLE, maxScriptBytes = 1)
+            }
+            assertEquals(dev.cem.runtime.install.InstallFailure.LIMIT_EXCEEDED, failure.failure)
+            assertTrue(runtime.phase(document, RunAt.DOCUMENT_IDLE).batches.isEmpty())
+        }
+    }
+
+    @Test
+    fun resourceReadsUseTheInstalledGenerationAndRespectLeaseRevocation() {
+        newRuntime().use { runtime ->
+            val extension = runtime.installZip(syntheticZip("resource-test"))
+            runtime.setEnabled(extension.id, true)
+            val observation = observation()
+            val document = checkNotNull(runtime.openDocument(observation))
+            val endpoint = runtime.phase(document, RunAt.DOCUMENT_IDLE).batches.single().endpoint
+            bind(runtime, endpoint, observation)
+            val context = sourceContexts.getValue(endpoint)
+            val url = "chrome-extension://${extension.id}/one.js"
+            val loaded = runtime.loadExtensionResource(endpoint, context, World.ISOLATED, url)
+                as dev.cem.runtime.resource.ResourceManager.Result.Loaded
+            assertEquals("/* first */", loaded.data.decodeToString())
+            assertEquals(dev.cem.runtime.resource.ResourceManager.Result.Denied,
+                runtime.loadExtensionResource(endpoint, context, World.MAIN, url))
+            runtime.setEnabled(extension.id, false)
+            assertEquals(dev.cem.runtime.resource.ResourceManager.Result.Denied,
+                runtime.loadExtensionResource(endpoint, context, World.ISOLATED, url))
+        }
     }
 
     private fun assertFixture(result: JsonObject, expectedVisits: String, storageId: String) {

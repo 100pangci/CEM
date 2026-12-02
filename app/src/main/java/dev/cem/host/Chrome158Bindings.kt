@@ -52,9 +52,9 @@ internal class Chrome158Bindings(private val loader: ClassLoader) {
     private val frameId = frame.method("getGlobalRenderFrameHostId", hostId)
     private val childId = hostId.getField("a").also { check(it.type === Int::class.javaPrimitiveType) }
     private val routingId = hostId.getField("b").also { check(it.type === Int::class.javaPrimitiveType) }
-    fun hostId(receiver: Any): FrameHostId {
+    fun hostId(receiver: Any): HostFrameHostId {
         val id = frameId.invoke(receiver) ?: error("missing host frame id")
-        return FrameHostId(childId.getInt(id), routingId.getInt(id))
+        return HostFrameHostId(childId.getInt(id), routingId.getInt(id))
     }
 
     // These three R8 names are pinned to this APK. Never try similar signatures on another build.

@@ -1,10 +1,10 @@
 package dev.cem.manager
 
-import dev.cem.bridge.rpc.DocumentKey
-import dev.cem.bridge.rpc.FrameKey
-import dev.cem.bridge.rpc.ProfileKey
-import dev.cem.bridge.rpc.TransportSessionId
-import dev.cem.bridge.rpc.World
+import dev.cem.contract.DocumentKey
+import dev.cem.contract.FrameKey
+import dev.cem.contract.ProfileKey
+import dev.cem.contract.TransportSessionId
+import dev.cem.contract.World
 import dev.cem.runtime.ApiReply
 import dev.cem.runtime.ExtensionRuntime
 import dev.cem.runtime.RuntimeContext
@@ -14,6 +14,7 @@ import dev.cem.runtime.manifest.RunAt
 import java.io.IOException
 import java.net.URI
 import java.nio.charset.StandardCharsets
+import java.util.IdentityHashMap
 import java.util.UUID
 
 internal data class ExecutionScript(val path: String, val text: String)
@@ -42,10 +43,15 @@ internal data class ExecutionReply(val wire: String, val events: List<ExecutionE
  */
 internal class RuntimeExecutionBridge(
     private val runtime: ExtensionRuntime,
-    private val stableProfileId: () -> UUID,
+    private val stableProfileId: (ProfileKey) -> UUID,
 ) : AutoCloseable {
-    private data class DocumentId(val session: TransportSessionId, val frame: FrameKey, val document: DocumentKey)
-    private data class ActiveDocument(val id: DocumentId, val handle: RuntimeDocument, val url: String)
+    private data class DocumentId(
+        val session: TransportSessionId,
+        val profile: ProfileKey,
+        val frame: FrameKey,
+        val document: DocumentKey,
+    )
+    private data class ActiveDocument(val id: DocumentId, val handle: RuntimeDocument, val url: String, val mainFrame: Boolean)
     private class ActiveEndpoint(val token: String, val document: ActiveDocument, val endpoint: RuntimeEndpoint) {
         var contextToken: String? = null
         var context: RuntimeContext? = null
@@ -53,6 +59,7 @@ internal class RuntimeExecutionBridge(
 
     private val documents = linkedMapOf<DocumentId, ActiveDocument>()
     private val endpoints = linkedMapOf<String, ActiveEndpoint>()
+    private val endpointsByRuntime = IdentityHashMap<RuntimeEndpoint, ActiveEndpoint>()
     private var closed = false
 
     @Synchronized
@@ -71,18 +78,17 @@ internal class RuntimeExecutionBridge(
         val frame = FrameKey(frameValue)
         val document = DocumentKey(documentValue)
         if (offTheRecord) throw RuntimeExecutionFailure("PROFILE_UNSUPPORTED")
-        if (!isMainFrame) throw RuntimeExecutionFailure("FRAME_UNSUPPORTED")
         if (!isSupportedUrl(url)) throw RuntimeExecutionFailure("DOCUMENT_UNSUPPORTED")
 
-        val id = DocumentId(session, frame, document)
+        val id = DocumentId(session, profile, frame, document)
         val existing = documents[id]
         if (existing != null) {
-            if (existing.url == url) return
+            if (existing.url == url && existing.mainFrame == isMainFrame) return
             closeDocumentLocked(existing)
             throw RuntimeExecutionFailure("DOCUMENT_ID_REUSED")
         }
         documents.values.filter {
-            it.id.session == session && it.id.frame == frame
+            it.id.session == session && it.id.profile == profile && it.id.frame == frame
         }.toList().forEach(::closeDocumentLocked)
         if (documents.size >= MAX_DOCUMENTS) throw RuntimeExecutionFailure("DOCUMENT_LIMIT")
 
@@ -91,26 +97,37 @@ internal class RuntimeExecutionBridge(
             profile = profile,
             frame = frame,
             document = document,
-            stableProfileId = stableProfileId(),
+            stableProfileId = stableProfileId(profile),
             url = url,
-            isMainFrame = true,
+            isMainFrame = isMainFrame,
         )
         val handle = runtime.openDocument(observation) ?: throw RuntimeExecutionFailure("DOCUMENT_UNSUPPORTED")
-        documents[id] = ActiveDocument(id, handle, url)
+        documents[id] = ActiveDocument(id, handle, url, isMainFrame)
     }
 
     @Synchronized
     fun phase(
         sessionValue: String,
+        profileValue: String,
         frameValue: String,
         documentValue: String,
         timingValue: String,
     ): ExecutionPhase {
         checkOpen()
         val timing = RunAt.fromWireName(timingValue) ?: throw RuntimeExecutionFailure("IPC_SCHEMA")
-        val id = DocumentId(TransportSessionId(sessionValue), FrameKey(frameValue), DocumentKey(documentValue))
+        val id = DocumentId(
+            TransportSessionId(sessionValue),
+            ProfileKey(profileValue),
+            FrameKey(frameValue),
+            DocumentKey(documentValue),
+        )
         val document = documents[id] ?: throw RuntimeExecutionFailure("DOCUMENT_UNKNOWN")
-        val result = runtime.phase(document.handle, timing)
+        val result = try {
+            runtime.phase(document.handle, timing, MAX_PHASE_BYTES.toLong())
+        } catch (error: IOException) {
+            closeDocumentLocked(document)
+            throw error
+        }
         val timingGaps = result.unavailable.map {
             ExecutionTimingGap(it.extensionId, it.scriptIndex, it.timing.wireName)
         }
@@ -128,15 +145,22 @@ internal class RuntimeExecutionBridge(
                 closeDocumentLocked(document)
                 throw RuntimeExecutionFailure("SCRIPT_TRANSFER_LIMIT")
             }
-            if (endpoints.size >= MAX_ENDPOINTS) {
+            var endpoint = endpointsByRuntime[batch.endpoint]
+            if (endpoint == null) {
+                if (endpoints.size >= MAX_ENDPOINTS) {
+                    closeDocumentLocked(document)
+                    throw RuntimeExecutionFailure("ENDPOINT_LIMIT")
+                }
+                val token = newEndpointToken()
+                endpoint = ActiveEndpoint(token, document, batch.endpoint)
+                endpoints[token] = endpoint
+                endpointsByRuntime[batch.endpoint] = endpoint
+            } else if (endpoint.document !== document) {
                 closeDocumentLocked(document)
-                throw RuntimeExecutionFailure("ENDPOINT_LIMIT")
+                throw RuntimeExecutionFailure("ENDPOINT_SCOPE_MISMATCH")
             }
-            val token = newEndpointToken()
-            val endpoint = ActiveEndpoint(token, document, batch.endpoint)
-            endpoints[token] = endpoint
             batches += ExecutionBatch(
-                endpoint = token,
+                endpoint = endpoint.token,
                 extensionId = metadata.id,
                 installationId = metadata.installationId,
                 generation = metadata.generation,
@@ -156,6 +180,7 @@ internal class RuntimeExecutionBridge(
         val contextId = parseUuid(contextToken) ?: return false
         val context = RuntimeContext(
             session = active.document.id.session,
+            profile = active.document.id.profile,
             frame = active.document.id.frame,
             document = active.document.id.document,
             instance = contextId,
@@ -176,7 +201,7 @@ internal class RuntimeExecutionBridge(
         val context = active.context ?: throw RuntimeExecutionFailure("CONTEXT_UNKNOWN")
         val reply: ApiReply = runtime.dispatch(active.endpoint, context, World.ISOLATED, rawRequest)
         val events = reply.events.mapNotNull { event ->
-            val target = endpoints.values.firstOrNull { it.endpoint === event.destination } ?: return@mapNotNull null
+            val target = endpointsByRuntime[event.destination] ?: return@mapNotNull null
             if (target.contextToken == null) return@mapNotNull null
             ExecutionEvent(target.token, event.name, event.arguments.toString())
         }
@@ -184,8 +209,13 @@ internal class RuntimeExecutionBridge(
     }
 
     @Synchronized
-    fun closeDocument(sessionValue: String, frameValue: String, documentValue: String) {
-        val id = DocumentId(TransportSessionId(sessionValue), FrameKey(frameValue), DocumentKey(documentValue))
+    fun closeDocument(sessionValue: String, profileValue: String, frameValue: String, documentValue: String) {
+        val id = DocumentId(
+            TransportSessionId(sessionValue),
+            ProfileKey(profileValue),
+            FrameKey(frameValue),
+            DocumentKey(documentValue),
+        )
         documents[id]?.let(::closeDocumentLocked)
     }
 
@@ -203,6 +233,7 @@ internal class RuntimeExecutionBridge(
         documents.values.toList().forEach(::closeDocumentLocked)
         sessions.forEach(runtime::closeSession)
         endpoints.clear()
+        endpointsByRuntime.clear()
         closed = true
     }
 
@@ -210,6 +241,7 @@ internal class RuntimeExecutionBridge(
         if (documents.remove(document.id) !== document) return
         endpoints.values.filter { it.document === document }.toList().forEach { endpoint ->
             endpoints.remove(endpoint.token)
+            endpointsByRuntime.remove(endpoint.endpoint)
         }
         runtime.closeDocument(document.handle)
     }

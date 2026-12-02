@@ -93,10 +93,21 @@ internal object ChromeStoreInstallDialog {
             status.text = label("来源为 Chrome 应用商店，发布签名已验证。", "Chrome Web Store publisher signature verified.")
             previewBody.addView(text(details.name, bold = true))
             previewBody.addView(text("${details.version} · MV${details.manifestVersion}\n${details.extensionId}"))
+            details.description?.takeIf(String::isNotBlank)?.let {
+                previewBody.addView(text(label("扩展自述", "Extension description"), bold = true))
+                previewBody.addView(text(it).apply {
+                    maxLines = 4
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                })
+            }
             section(label("匹配的网站", "Matching sites"), details.matches)
             section(label("排除的网站", "Excluded sites"), details.excludeMatches)
             section(label("脚本运行时机", "Script timing"), details.timings)
-            previewBody.addView(text(label("请求的权限", "Requested permissions"), bold = true))
+            section(label("声明的网站权限（不代表已授权）", "Declared site access (not granted)"), details.declaredHosts)
+            section(label("当前不可授予的权限", "Permissions not available for grant"), details.unavailablePermissions)
+            section(label("可选权限（仅展示）", "Optional permissions (shown only)"), details.optionalPermissions)
+            section(label("尚不可用的清单功能", "Manifest features not yet available"), details.compatibilityGaps)
+            previewBody.addView(text(label("可授予的权限", "Permissions available for grant"), bold = true))
             if (details.permissions.isEmpty()) {
                 previewBody.addView(text(label("无额外权限", "No additional permissions")))
             }

@@ -53,6 +53,15 @@ jobs:
         run: ./gradlew --no-daemon --max-workers=1 --console=plain -Pkotlin.compiler.execution.strategy=in-process assembleDebug assembleDebugAndroidTest testDebugUnitTest lintDebug
       - name: Test offline APK audit
         run: python3 -I tools/test_apk_audit.py -v
+      - name: Collect Debug APKs and generated compatibility report
+        uses: actions/upload-artifact@v4
+        with:
+          name: cem-debug
+          if-no-files-found: error
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            app/build/reports/cem/compatibility.json
 
   native-slice:
     runs-on: ubuntu-latest
@@ -63,6 +72,14 @@ jobs:
         run: |
           python3 -I tools/verify_native_sources.py --check
           python3 -I tools/generate_schema_inventory.py > "$RUNNER_TEMP/schema-inventory.json"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Check generated API declarations and run generator regression tests
+        run: |
+          python3 -I tools/generate_schema_inventory.py verify
+          python3 -I tools/generate_schema_inventory.py generate --check
+          python3 -I tools/test_generate_schema_inventory.py -v
       - name: Build and run the independent ID slice
         run: |
           cmake -S native -B native/build/host -DCMAKE_BUILD_TYPE=Release

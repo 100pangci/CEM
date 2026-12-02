@@ -1,0 +1,103 @@
+package dev.cem.contract
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CapabilityRegistryTest {
+    private val build = HostBuildIdentity("com.android.chrome", "158.0.8127.42", 812704204, "a".repeat(64), "test-arm64")
+
+    @Test
+    fun productionRequiresBothImplementationAndHostVerificationForTheScenario() {
+        val implemented = CapabilityRecord(
+            implementation = CapabilityStatus.IMPLEMENTED,
+            host = CapabilityStatus.VERIFIED,
+            adaptedBuild = build,
+            scenarios = setOf("main-frame.document_idle"),
+        )
+        val registry = CapabilityRegistry.from(mapOf(HostCapability.CONTENT_SCRIPT to implemented))
+
+        val decision = registry.negotiate(
+            listOf(CapabilityRequirement(HostCapability.CONTENT_SCRIPT, "main-frame.document_idle")),
+        )
+
+        assertFalse(decision.allowed)
+        assertEquals(CapabilityStatus.IMPLEMENTED, decision.failures.single().status)
+    }
+
+    @Test
+    fun verifiedCapabilityIsLimitedToRecordedScenarios() {
+        val verified = CapabilityRecord(
+            implementation = CapabilityStatus.VERIFIED,
+            host = CapabilityStatus.VERIFIED,
+            scenarios = setOf("main-frame.document_idle"),
+        )
+        val scoped = verified.copy(
+            adaptedBuild = build,
+            evidence = listOf(CapabilityEvidence(build, "main-frame.document_idle", "test evidence")),
+        )
+        val registry = CapabilityRegistry.from(mapOf(HostCapability.CONTENT_SCRIPT to scoped), build)
+        val requirement = CapabilityRequirement(HostCapability.CONTENT_SCRIPT, "main-frame.document_idle")
+        assertFalse(CapabilityRegistry.from(mapOf(HostCapability.CONTENT_SCRIPT to verified), build)
+            .negotiate(listOf(requirement)).allowed)
+        assertFalse(CapabilityRegistry.from(mapOf(HostCapability.CONTENT_SCRIPT to scoped), build.copy(versionCode = 42))
+            .negotiate(listOf(requirement)).allowed)
+
+        assertTrue(registry.negotiate(listOf(CapabilityRequirement(HostCapability.CONTENT_SCRIPT, "main-frame.document_idle"))).allowed)
+        val outsideScope = registry.negotiate(listOf(CapabilityRequirement(HostCapability.CONTENT_SCRIPT, "oopif.document_start")))
+        assertFalse(outsideScope.allowed)
+        assertEquals("scenario 'oopif.document_start' is not verified", outsideScope.failures.single().reason)
+    }
+
+    @Test
+    fun dependenciesAreNegotiatedAndCyclesFailClosed() {
+        val root = CapabilityRecord(
+            implementation = CapabilityStatus.VERIFIED,
+            host = CapabilityStatus.VERIFIED,
+            dependencies = setOf(HostCapability.DOCUMENT_IDENTITY),
+            scenarios = setOf("main-frame.document_idle"),
+        )
+        val dependency = CapabilityRecord(
+            implementation = CapabilityStatus.VERIFIED,
+            host = CapabilityStatus.HOST_UNAVAILABLE,
+            scenarios = setOf("main-frame.document_idle"),
+            unavailableReason = "target build has no trusted document token",
+        )
+        val registry = CapabilityRegistry.from(
+            mapOf(
+                HostCapability.CONTENT_SCRIPT to root,
+                HostCapability.DOCUMENT_IDENTITY to dependency,
+            ),
+        )
+
+        val decision = registry.negotiate(listOf(CapabilityRequirement(HostCapability.CONTENT_SCRIPT, "main-frame.document_idle")))
+        assertFalse(decision.allowed)
+        assertTrue(decision.failures.any { it.capability == HostCapability.DOCUMENT_IDENTITY && it.reason.contains("trusted document token") })
+
+        val cyclic = CapabilityRegistry.from(
+            mapOf(
+                HostCapability.CONTENT_SCRIPT to root.copy(dependencies = setOf(HostCapability.DOCUMENT_IDENTITY)),
+                HostCapability.DOCUMENT_IDENTITY to dependency.copy(dependencies = setOf(HostCapability.CONTENT_SCRIPT)),
+            ),
+        )
+        assertFalse(cyclic.negotiate(listOf(CapabilityRequirement(HostCapability.CONTENT_SCRIPT, "main-frame.document_idle"))).allowed)
+    }
+
+    @Test
+    fun experimentalModeStillRequiresExplicitExperimentalHostSupport() {
+        val record = CapabilityRecord(
+            implementation = CapabilityStatus.EXPERIMENTAL,
+            host = CapabilityStatus.EXPERIMENTAL,
+            scenarios = setOf("debug-fixture"),
+        )
+        val registry = CapabilityRegistry.from(mapOf(HostCapability.ISOLATED_WORLD to record))
+
+        assertFalse(registry.negotiate(listOf(CapabilityRequirement(HostCapability.ISOLATED_WORLD, "debug-fixture"))).allowed)
+        assertTrue(
+            registry.negotiate(
+                listOf(CapabilityRequirement(HostCapability.ISOLATED_WORLD, "debug-fixture", CapabilityMode.EXPERIMENTAL)),
+            ).allowed,
+        )
+    }
+}

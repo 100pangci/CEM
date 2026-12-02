@@ -1,6 +1,6 @@
 package dev.cem.runtime.install
 
-import dev.cem.bridge.rpc.ExtensionInstallation
+import dev.cem.contract.ExtensionInstallation
 import dev.cem.runtime.install.crx.Crx3Verifier
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -110,8 +110,8 @@ internal class InstallationStore(
         updateId: String? = null,
     ): InstalledExtension = synchronized(lock) {
         val targetId = updateId?.let(InstallPaths::requireExtensionId)
-        val files = ZipArchiveReader.read(input, limits)
-        installFiles(files, grantedPermissions, targetId, source = InstallSource.ZIP)
+        val prepared = stageZip(input, InstallSource.ZIP)
+        installPreparedLocked(prepared, grantedPermissions, targetId)
     }
 
     /**
@@ -128,20 +128,35 @@ internal class InstallationStore(
         updateId: String? = null,
     ): InstalledExtension = synchronized(lock) {
         val targetId = updateId?.let(InstallPaths::requireExtensionId)
-        val files = SecureDirectoryArchiveReader.read(directory, limits)
-        installFiles(files, grantedPermissions, targetId, source = InstallSource.UNPACKED)
+        val prepared = stageUnpacked(directory, InstallSource.UNPACKED)
+        installPreparedLocked(prepared, grantedPermissions, targetId)
     }
 
-    /** The consent preview and commit use the same parsed, private bytes. */
+    /**
+     * The consent preview and commit share the same staged, disk-backed
+     * snapshot. [discard] releases the staging file when a preview is cancelled
+     * or expires; a successful commit atomically moves it instead.
+     */
     internal class Prepared internal constructor(
         internal val owner: InstallationStore,
-        internal val files: Map<String, ByteArray>,
+        internal val staged: StagedSnapshot,
+        internal val resources: ResourceSnapshot,
         internal val parsed: InstallSupport.ParsedManifest,
         val source: InstallSource,
         internal val signedIdentity: SignedIdentity? = null,
     ) {
         val manifest get() = parsed.manifest
+
+        /** Declared-versus-executable compatibility view for consent and diagnostics. */
+        val compatibility get() = parsed.installable
+
         val extensionId get() = signedIdentity?.extensionId
+
+        val verifiedRelease: VerifiedRelease? get() = signedIdentity?.release
+
+        internal fun discard() {
+            staged.discard()
+        }
     }
 
     internal data class SignedIdentity(
@@ -176,44 +191,90 @@ internal class InstallationStore(
             ) {
                 throw InstallException(InstallFailure.CRX_SIGNATURE_REJECTED, "store proof or requested identity missing")
             }
-            val prepared = prepare(ZipArchiveReader.read(payload, limits), source, signed)
-            val manifestKey = InstallSupport.validateKey(prepared.manifest.key, limits)
-            if (manifestKey != null && InstallSupport.fingerprint(manifestKey) != release.developerKeySha256) {
-                throw InstallException(InstallFailure.RELEASE_IDENTITY_MISMATCH, "manifest key does not match the signed developer key")
+            val prepared = stageZip(payload, source, signed)
+            try {
+                val manifestKey = InstallSupport.validateKey(prepared.manifest.key, limits)
+                if (manifestKey != null && InstallSupport.fingerprint(manifestKey) != release.developerKeySha256) {
+                    throw InstallException(
+                        InstallFailure.RELEASE_IDENTITY_MISMATCH,
+                        "manifest key does not match the signed developer key",
+                    )
+                }
+                prepared
+            } catch (error: Throwable) {
+                prepared.discard()
+                throw error
             }
-            prepared
         }
 
     fun prepareZip(input: InputStream, source: InstallSource = InstallSource.ZIP): Prepared {
         require(!source.isSigned)
-        return prepare(ZipArchiveReader.read(input, limits), source)
+        return stageZip(input, source)
     }
 
-    private fun prepare(
-        files: Map<String, ByteArray>,
+    /**
+     * Streams a ZIP payload into a private disk-backed snapshot without
+     * materialising the archive in memory, then validates the manifest and its
+     * executable resource references.
+     */
+    private fun stageZip(
+        input: InputStream,
         source: InstallSource,
         signedIdentity: SignedIdentity? = null,
     ): Prepared {
-        val parsed = parsePayload(files)
-        for (raw in parsed.manifest.contentScripts.flatMap { it.js }.distinct()) {
-            val path = InstallPaths.normalizeFilePath(raw, limits)
-            val bytes = files[path] ?: throw InstallException(InstallFailure.NOT_FOUND, "declared content script is missing")
-            if (bytes.size.toLong() > limits.maxTextBytes) {
-                throw InstallException(InstallFailure.LIMIT_EXCEEDED, "content script exceeds the text limit")
-            }
-            InstallSupport.decodeUtf8(bytes, InstallFailure.INVALID_TEXT, "content script")
+        val staged = SealedSnapshot.stage(tmpDir, limits) { writer ->
+            ZipArchiveReader.read(input, limits, writer)
         }
-        return Prepared(this, files, parsed, source, signedIdentity)
+        return prepareStaged(staged, source, signedIdentity)
+    }
+
+    private fun stageUnpacked(
+        directory: Path,
+        source: InstallSource,
+        signedIdentity: SignedIdentity? = null,
+    ): Prepared {
+        val staged = SealedSnapshot.stage(tmpDir, limits) { writer ->
+            SecureDirectoryArchiveReader.read(directory, limits, writer)
+        }
+        return prepareStaged(staged, source, signedIdentity)
+    }
+
+    private fun prepareStaged(
+        staged: StagedSnapshot,
+        source: InstallSource,
+        signedIdentity: SignedIdentity?,
+    ): Prepared {
+        try {
+            val resources = staged.resources()
+            val parsed = parsePayload(resources)
+            validateContentScripts(resources, parsed)
+            return Prepared(this, staged, resources, parsed, source, signedIdentity)
+        } catch (error: Throwable) {
+            staged.discard()
+            throw error
+        }
     }
 
     fun installPrepared(prepared: Prepared, grants: Set<String>, updateId: String?): InstalledExtension =
         synchronized(lock) {
             require(prepared.owner === this)
-            installFiles(
-                prepared.files, grants, updateId?.let(InstallPaths::requireExtensionId), prepared.parsed,
-                prepared.source, prepared.signedIdentity,
-            )
+            installPreparedLocked(prepared, grants, updateId?.let(InstallPaths::requireExtensionId))
         }
+
+    /**
+     * A preview is consumed by commit: on success its staged snapshot is moved
+     * into the extension directory, and on failure the staging file is removed.
+     */
+    private fun installPreparedLocked(
+        prepared: Prepared,
+        grants: Set<String>,
+        updateId: String?,
+    ): InstalledExtension = try {
+        installFiles(prepared, grants, updateId)
+    } catch (error: Throwable) {
+        prepared.discard()
+        throw error
+    }
 
     fun checkPreparedUpdate(prepared: Prepared, existing: InstalledExtension) {
         require(prepared.owner === this)
@@ -298,7 +359,8 @@ internal class InstallationStore(
             keyFingerprint = current.keyFingerprint,
             source = current.source,
             verifiedRelease = current.verifiedRelease,
-            files = current.files(),
+            compatibility = current.compatibility,
+            resources = current.resources,
             limits = limits,
         )
         writeState(extensionDirectory(current.id), state)
@@ -329,22 +391,60 @@ internal class InstallationStore(
         runCatching { deleteTree(target) }
     }
 
-    private fun parsePayload(files: Map<String, ByteArray>): InstallSupport.ParsedManifest {
-        val manifestBytes = files[MANIFEST_FILE] ?: throw InstallException(
-            InstallFailure.MISSING_MANIFEST,
-            "payload does not contain manifest.json at its root",
-        )
+    private fun parsePayload(resources: ResourceSnapshot): InstallSupport.ParsedManifest {
+        val manifestBytes = resources.readBounded(MANIFEST_FILE, limits.maxManifestBytes.toLong())
+        if (manifestBytes == null) {
+            if (resources.contains(MANIFEST_FILE)) {
+                throw InstallException(
+                    InstallFailure.LIMIT_EXCEEDED,
+                    "manifest.json exceeds the ${limits.maxManifestBytes} byte limit",
+                )
+            }
+            throw InstallException(
+                InstallFailure.MISSING_MANIFEST,
+                "payload does not contain manifest.json at its root",
+            )
+        }
         return InstallSupport.parseManifest(manifestBytes, limits)
     }
 
+    /**
+     * Validates every resource the executable subset can actually reach. Only
+     * [InstallSupport.ParsedManifest.manifest] content scripts are read; an
+     * unsupported declaration is retained for consent but never expands the set
+     * of files CEM is willing to load.
+     */
+    private fun validateContentScripts(
+        resources: ResourceSnapshot,
+        parsed: InstallSupport.ParsedManifest,
+    ) {
+        for (raw in parsed.manifest.contentScripts.flatMap { it.js }.distinct()) {
+            val path = InstallPaths.normalizeFilePath(raw, limits)
+            val bytes = resources.readBounded(path, limits.maxTextBytes)
+            if (bytes == null) {
+                if (resources.contains(path)) {
+                    throw InstallException(
+                        InstallFailure.LIMIT_EXCEEDED,
+                        "content script exceeds the text limit",
+                    )
+                }
+                throw InstallException(
+                    InstallFailure.NOT_FOUND,
+                    "declared content script is missing",
+                )
+            }
+            InstallSupport.decodeUtf8(bytes, InstallFailure.INVALID_TEXT, "content script")
+        }
+    }
+
     private fun installFiles(
-        files: Map<String, ByteArray>,
+        prepared: Prepared,
         grantedInput: Set<String>,
         updateId: String?,
-        parsed: InstallSupport.ParsedManifest = parsePayload(files),
-        source: InstallSource,
-        signedIdentity: SignedIdentity? = null,
     ): InstalledExtension {
+        val parsed = prepared.parsed
+        val source = prepared.source
+        val signedIdentity = prepared.signedIdentity
         require(source.isSigned == (signedIdentity != null))
         val keyBytes = InstallSupport.validateKey(parsed.manifest.key, limits)
         val keyFingerprint = signedIdentity?.developerKeySha256 ?: InstallSupport.fingerprint(keyBytes)
@@ -408,10 +508,15 @@ internal class InstallationStore(
             source = source,
             verifiedRelease = verifiedRelease,
         )
-        // Build the returned view before committing. A failure after the state
-        // write must not leave the caller without a usable handle, and a commit
-        // must not depend on re-reading state that was just written.
-        val installed = InstalledExtension(
+        enforceStoreCapacity(existing, prepared.staged)
+        val target = commit(
+            extensionId = extensionId,
+            staged = prepared.staged,
+            state = state,
+            isNew = existing == null,
+            previousSnapshot = previousSnapshot,
+        )
+        return InstalledExtension(
             identity = ExtensionInstallation(extensionId, installationId),
             manifest = parsed.manifest,
             manifestJson = parsed.manifestJson,
@@ -422,17 +527,10 @@ internal class InstallationStore(
             keyFingerprint = keyFingerprint,
             source = source,
             verifiedRelease = verifiedRelease,
-            files = files,
+            compatibility = parsed.installable,
+            resources = prepared.staged.resourcesAt(target),
             limits = limits,
         )
-        commit(
-            extensionId = extensionId,
-            files = files,
-            state = state,
-            isNew = existing == null,
-            previousSnapshot = previousSnapshot,
-        )
-        return installed
     }
 
     private fun checkReleaseUpdate(
@@ -453,13 +551,19 @@ internal class InstallationStore(
         }
     }
 
+    /**
+     * Atomically moves the already-written staged snapshot into the extension
+     * directory and then commits `state.json`. No payload bytes are re-read or
+     * re-written here. A failure removes the moved snapshot and, for a first
+     * install, the newly created extension directory.
+     */
     private fun commit(
         extensionId: String,
-        files: Map<String, ByteArray>,
+        staged: StagedSnapshot,
         state: StoredState,
         isNew: Boolean,
         previousSnapshot: String?,
-    ) {
+    ): Path {
         val directory = extensionDirectory(extensionId)
         var createdDirectory = false
         if (isNew) {
@@ -486,26 +590,15 @@ internal class InstallationStore(
         }
 
         val target = directory.resolve(state.snapshot)
-        val temp = try {
-            Files.createTempFile(tmpDir, "snapshot-", ".tmp")
-        } catch (exception: IOException) {
-            if (createdDirectory) runCatching { deleteTree(directory) }
-            throw InstallException(
-                InstallFailure.IO,
-                "cannot allocate a snapshot temporary file",
-                exception,
-            )
-        }
-
         var committed = false
         try {
-            SealedSnapshot.write(temp, files, limits)
-            atomicMove(temp, target, replace = false)
+            atomicMove(staged.path, target, replace = false)
             writeState(directory, state)
             committed = true
             if (!isNew && previousSnapshot != null && previousSnapshot != state.snapshot) {
                 runCatching { Files.deleteIfExists(directory.resolve(previousSnapshot)) }
             }
+            return target
         } catch (exception: InstallException) {
             if (!committed) {
                 runCatching { Files.deleteIfExists(target) }
@@ -522,8 +615,6 @@ internal class InstallationStore(
                 "cannot commit installation",
                 exception,
             )
-        } finally {
-            runCatching { Files.deleteIfExists(temp) }
         }
     }
 
@@ -584,15 +675,22 @@ internal class InstallationStore(
         if (snapshotPath.parent != directory) {
             throw corruptState("snapshot name escapes the extension directory")
         }
-        val files = try {
-            SealedSnapshot.read(snapshotPath, limits)
+        val resources = try {
+            SealedSnapshot.open(snapshotPath, limits)
         } catch (exception: InstallException) {
             throw corruptState("snapshot is invalid", exception)
         }
-        val manifestBytes = files[MANIFEST_FILE]
-            ?: throw corruptState("snapshot does not contain manifest.json")
+        val manifestBytes = try {
+            resources.readBounded(MANIFEST_FILE, limits.maxManifestBytes.toLong())
+        } catch (exception: InstallException) {
+            throw corruptState("snapshot manifest cannot be read", exception)
+        } ?: throw corruptState("snapshot does not contain manifest.json")
         val parsed = try {
-            InstallSupport.parseManifest(manifestBytes, limits)
+            InstallSupport.parseManifest(
+                manifestBytes,
+                limits,
+                allowLegacyFallback = resources.legacyFormat || state.storedSchema == LEGACY_STATE_SCHEMA,
+            )
         } catch (exception: InstallException) {
             throw corruptState("stored manifest is invalid", exception)
         }
@@ -639,7 +737,8 @@ internal class InstallationStore(
             keyFingerprint = state.keyFingerprint,
             source = state.source,
             verifiedRelease = state.verifiedRelease,
-            files = files,
+            compatibility = parsed.installable,
+            resources = resources,
             limits = limits,
         )
     }
@@ -729,6 +828,7 @@ internal class InstallationStore(
             keyFingerprint = keyFingerprint,
             source = source,
             verifiedRelease = verifiedRelease,
+            storedSchema = schema,
         )
     }
 
@@ -829,6 +929,67 @@ internal class InstallationStore(
                 exception,
             )
         }
+    }
+
+    /**
+     * Enforces the store-wide committed-byte cap before moving the staged
+     * snapshot into place. The per-package limits bound one installation; this
+     * cap bounds the sum of all installations (including 64 maximum-size ones).
+     * A failed check leaves the previous revision and the staging file untouched
+     * until the caller discards it.
+     */
+    private fun enforceStoreCapacity(existing: InstalledExtension?, staged: StagedSnapshot) {
+        val incoming = try {
+            Files.size(staged.path)
+        } catch (exception: IOException) {
+            throw InstallException(
+                InstallFailure.IO,
+                "cannot measure the staged installation snapshot",
+                exception,
+            )
+        }
+        val replaced = if (existing != null) {
+            val previous = extensionDirectory(existing.id).resolve(existing.snapshotName)
+            runCatching { Files.size(previous) }.getOrDefault(0L)
+        } else {
+            0L
+        }
+        if (incoming > limits.maxStoreBytes ||
+            committedSnapshotBytes() - replaced + incoming > limits.maxStoreBytes
+        ) {
+            throw InstallException(
+                InstallFailure.STORE_QUOTA_EXCEEDED,
+                "installation would exceed the ${limits.maxStoreBytes} byte store capacity",
+            )
+        }
+    }
+
+    private fun committedSnapshotBytes(): Long {
+        var total = 0L
+        try {
+            Files.newDirectoryStream(extensionsDir).use { directories ->
+                for (directory in directories) {
+                    if (!isExtensionDirectory(directory)) continue
+                    Files.newDirectoryStream(directory, "snapshot-*.snap").use { snapshots ->
+                        for (snapshot in snapshots) {
+                            if (Files.isSymbolicLink(snapshot) ||
+                                !Files.isRegularFile(snapshot, LinkOption.NOFOLLOW_LINKS)
+                            ) {
+                                continue
+                            }
+                            total += Files.size(snapshot)
+                        }
+                    }
+                }
+            }
+        } catch (exception: IOException) {
+            throw InstallException(
+                InstallFailure.IO,
+                "cannot measure committed installation snapshots",
+                exception,
+            )
+        }
+        return total
     }
 
     private fun cleanupOrphans(directory: Path, keepSnapshot: String) {
@@ -1151,6 +1312,11 @@ internal class InstallationStore(
         val keyFingerprint: String?,
         val source: InstallSource,
         val verifiedRelease: VerifiedRelease?,
+        /**
+         * Schema read from disk. New states always persist [STATE_SCHEMA]; this
+         * value only controls the legacy read fallback in [loadDirectory].
+         */
+        val storedSchema: Long = STATE_SCHEMA,
     ) {
         fun toJsonText(): String = buildJsonObject {
             put("schema", STATE_SCHEMA)

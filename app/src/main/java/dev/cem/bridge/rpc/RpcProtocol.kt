@@ -1,5 +1,8 @@
 package dev.cem.bridge.rpc
 
+import dev.cem.contract.JsonScanError
+import dev.cem.contract.JsonScanResult
+import dev.cem.contract.StrictJsonPreScan
 import java.util.Locale
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -127,6 +130,12 @@ fun interface RpcAuditSink {
     }
 }
 
+private fun JsonScanError.rpcReason(): RpcRejectReason = when (this) {
+    JsonScanError.DUPLICATE_KEY -> RpcRejectReason.DUPLICATE_FIELD
+    JsonScanError.NESTING_TOO_DEEP -> RpcRejectReason.NESTING_TOO_DEEP
+    JsonScanError.MALFORMED -> RpcRejectReason.MALFORMED_PAYLOAD
+}
+
 internal sealed interface RpcDecodeResult {
     data class Valid(val requestId: String, val value: String) : RpcDecodeResult
     data class Invalid(val reason: RpcRejectReason) : RpcDecodeResult
@@ -137,7 +146,7 @@ internal sealed interface RpcDecodeResult {
  *
  * Why the pre-scan exists: kotlinx.serialization's tree parser accepts duplicate object keys and
  * keeps the last value, and a deeply nested document can exhaust the parser stack. At a security
- * boundary both are unacceptable. [RpcJsonPreScan] therefore runs before the parser, rejects any
+ * boundary both are unacceptable. [StrictJsonPreScan] therefore runs before the parser, rejects any
  * duplicate key after decoding JSON escapes, and enforces a shallow depth limit. The parser then
  * only sees an already-bounded, unambiguous document.
  */
@@ -173,10 +182,9 @@ internal object RpcRequestCodec {
         if (json.length > limits.maxJsonChars) {
             return RpcDecodeResult.Invalid(RpcRejectReason.REQUEST_TOO_LARGE)
         }
-        when (val scan = RpcJsonPreScan.scan(json, limits.maxJsonDepth)) {
-            is RpcJsonPreScanResult.Failed ->
-                return RpcDecodeResult.Invalid(scan.reason)
-            RpcJsonPreScanResult.Ok -> Unit
+        when (val scan = StrictJsonPreScan.scan(json, limits.maxJsonDepth)) {
+            is JsonScanResult.Failed -> return RpcDecodeResult.Invalid(scan.error.rpcReason())
+            JsonScanResult.Ok -> Unit
         }
 
         val rootElement = try {
@@ -302,164 +310,4 @@ private fun isValidText(value: String): Boolean {
         index += 1
     }
     return true
-}
-
-internal sealed interface RpcJsonPreScanResult {
-    object Ok : RpcJsonPreScanResult
-    data class Failed(val reason: RpcRejectReason) : RpcJsonPreScanResult
-}
-
-/**
- * A shallow, duplicate-aware pre-scan. It is not a replacement for the JSON parser; it only
- * enforces the two properties the tree parser cannot enforce safely:
- * - every object has unique keys, after decoding `\uXXXX` escapes, and
- * - nesting depth stays below the configured limit before recursive parsing starts,
- * - unquoted literals have JSON grammar, including when targeting a JsonElement rather than a type.
- *
- * Strings are skipped as units so braces and commas inside them do not affect either check.
- */
-internal object RpcJsonPreScan {
-    fun scan(text: String, maxDepth: Int): RpcJsonPreScanResult {
-        if (text.isEmpty()) return RpcJsonPreScanResult.Failed(RpcRejectReason.MALFORMED_PAYLOAD)
-
-        val stack = ArrayList<Container>()
-        var depth = 0
-        var index = 0
-        while (index < text.length) {
-            when (text[index]) {
-                '{' -> {
-                    depth += 1
-                    if (depth > maxDepth) {
-                        return RpcJsonPreScanResult.Failed(RpcRejectReason.NESTING_TOO_DEEP)
-                    }
-                    markValueConsumed(stack)
-                    stack.add(ObjectContainer(HashSet()))
-                    index += 1
-                }
-                '[' -> {
-                    depth += 1
-                    if (depth > maxDepth) {
-                        return RpcJsonPreScanResult.Failed(RpcRejectReason.NESTING_TOO_DEEP)
-                    }
-                    markValueConsumed(stack)
-                    stack.add(ArrayContainer)
-                    index += 1
-                }
-                '}' -> {
-                    if (stack.lastOrNull() !is ObjectContainer) {
-                        return RpcJsonPreScanResult.Failed(RpcRejectReason.MALFORMED_PAYLOAD)
-                    }
-                    stack.removeAt(stack.lastIndex)
-                    depth -= 1
-                    index += 1
-                }
-                ']' -> {
-                    if (stack.lastOrNull() !is ArrayContainer) {
-                        return RpcJsonPreScanResult.Failed(RpcRejectReason.MALFORMED_PAYLOAD)
-                    }
-                    stack.removeAt(stack.lastIndex)
-                    depth -= 1
-                    index += 1
-                }
-                ',' -> {
-                    val top = stack.lastOrNull()
-                    if (top is ObjectContainer) top.expectingKey = true
-                    index += 1
-                }
-                '"' -> {
-                    val decoded = readString(text, index)
-                        ?: return RpcJsonPreScanResult.Failed(RpcRejectReason.MALFORMED_PAYLOAD)
-                    val top = stack.lastOrNull()
-                    if (top is ObjectContainer && top.expectingKey) {
-                        if (!top.keys.add(decoded.value)) {
-                            return RpcJsonPreScanResult.Failed(RpcRejectReason.DUPLICATE_FIELD)
-                        }
-                        top.expectingKey = false
-                    }
-                    index = decoded.nextIndex
-                }
-                ':', ' ', '\t', '\n', '\r' -> index += 1
-                else -> {
-                    val start = index
-                    while (index < text.length && text[index] !in LITERAL_DELIMITERS) index++
-                    if (index == start) return RpcJsonPreScanResult.Failed(RpcRejectReason.MALFORMED_PAYLOAD)
-                    val literal = text.substring(start, index)
-                    if (literal !in LITERALS && !NUMBER.matches(literal)) {
-                        return RpcJsonPreScanResult.Failed(RpcRejectReason.MALFORMED_PAYLOAD)
-                    }
-                    markValueConsumed(stack)
-                }
-            }
-        }
-        return RpcJsonPreScanResult.Ok
-    }
-
-    private const val LITERAL_DELIMITERS = "[]{}:,\" \t\n\r"
-    private val LITERALS = setOf("null", "true", "false")
-    private val NUMBER = Regex("""-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?""")
-
-    private fun markValueConsumed(stack: List<Container>) {
-        val top = stack.lastOrNull()
-        if (top is ObjectContainer) top.expectingKey = false
-    }
-
-    private fun readString(text: String, start: Int): DecodedString? {
-        val builder = StringBuilder()
-        var index = start + 1
-        while (index < text.length) {
-            val char = text[index]
-            when {
-                char == '"' -> return DecodedString(builder.toString(), index + 1)
-                char == '\\' -> {
-                    index += 1
-                    if (index >= text.length) return null
-                    when (val escaped = text[index]) {
-                        '"' -> builder.append('"')
-                        '\\' -> builder.append('\\')
-                        '/' -> builder.append('/')
-                        'b' -> builder.append('\b')
-                        'f' -> builder.append('\u000C')
-                        'n' -> builder.append('\n')
-                        'r' -> builder.append('\r')
-                        't' -> builder.append('\t')
-                        'u' -> {
-                            if (index + 4 >= text.length) return null
-                            var codePoint = 0
-                            for (offset in 1..4) {
-                                val digit = hexValue(text[index + offset]) ?: return null
-                                codePoint = (codePoint shl 4) or digit
-                            }
-                            builder.append(codePoint.toChar())
-                            index += 4
-                        }
-                        else -> return null
-                    }
-                    index += 1
-                }
-                char.code < 0x20 -> return null
-                else -> {
-                    builder.append(char)
-                    index += 1
-                }
-            }
-        }
-        return null
-    }
-
-    private fun hexValue(char: Char): Int? = when (char) {
-        in '0'..'9' -> char - '0'
-        in 'a'..'f' -> char - 'a' + 10
-        in 'A'..'F' -> char - 'A' + 10
-        else -> null
-    }
-
-    private class DecodedString(val value: String, val nextIndex: Int)
-
-    private sealed interface Container
-
-    private class ObjectContainer(val keys: MutableSet<String>) : Container {
-        var expectingKey: Boolean = true
-    }
-
-    private object ArrayContainer : Container
 }

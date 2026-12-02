@@ -89,7 +89,14 @@ class SignedInstallationStoreTest {
             assertFalse(it.iterator().hasNext())
         }
 
-        assertEquals("1", archive.inputStream().use { store.prepareCrx(it) }.manifest.version.text)
+        val preview = archive.inputStream().use { store.prepareCrx(it) }
+        assertEquals("1", preview.manifest.version.text)
+        // A disk-backed preview deliberately keeps one staged snapshot until it
+        // is committed or cancelled; the verified CRX spool itself is gone.
+        Files.newDirectoryStream(root.resolve("tmp")).use {
+            assertEquals(1, it.count { entry -> entry.fileName.toString().startsWith("payload-") })
+        }
+        preview.discard()
         assertClean()
 
         val corrupt = archive.copyOf().apply { this[lastIndex] = (last().toInt() xor 1).toByte() }

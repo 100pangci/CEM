@@ -9,6 +9,7 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.IBinder
 import android.os.Parcel
+import dev.cem.runtime.install.ExtensionDisplayMetadata
 import dev.cem.runtime.install.InstallPaths
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
@@ -153,9 +154,10 @@ internal class ChromeManagerClient(
     }
 
     @Suppress("DEPRECATION")
-    suspend fun runtimePhase(session: String, frame: String, document: String, timing: String): ExecutionPhase {
+    suspend fun runtimePhase(session: String, profile: String, frame: String, document: String, timing: String): ExecutionPhase {
         val payload = executionCall(HostProtocol.RUNTIME_PHASE, Bundle().apply {
             putString("session", session)
+            putString("profile", profile)
             putString("frame", frame)
             putString("document", document)
             putString("timing", timing)
@@ -219,9 +221,9 @@ internal class ChromeManagerClient(
         return ExecutionReply(wire, events)
     }
 
-    suspend fun closeRuntimeDocument(session: String, frame: String, document: String) {
+    suspend fun closeRuntimeDocument(session: String, profile: String, frame: String, document: String) {
         executionCall(HostProtocol.RUNTIME_CLOSE_DOCUMENT, Bundle().apply {
-            putString("session", session); putString("frame", frame); putString("document", document)
+            putString("session", session); putString("profile", profile); putString("frame", frame); putString("document", document)
         })
     }
 
@@ -231,6 +233,7 @@ internal class ChromeManagerClient(
 
     private suspend fun executionCall(method: String, fields: Bundle): Bundle = transact { call ->
         register(call)
+        fields.putInt("runtimeSchema", HostProtocol.RUNTIME_SCHEMA)
         call(method, fields)
     }
 
@@ -257,8 +260,19 @@ internal class ChromeManagerClient(
                 fields.getStringArrayList("matches") ?: throw ManagerFailure("IPC_RESPONSE"),
                 fields.getStringArrayList("excludes") ?: throw ManagerFailure("IPC_RESPONSE"),
                 fields.getStringArrayList("timings") ?: throw ManagerFailure("IPC_RESPONSE"),
+                fields.optionalPreviewList("unavailablePermissions"),
+                fields.optionalPreviewList("optionalPermissions"),
+                fields.optionalPreviewList("declaredHosts"),
+                fields.optionalPreviewList("compatibilityGaps"),
+                fields.getString("description")?.takeIf { it.length <= ExtensionDisplayMetadata.MAX_DESCRIPTION_CHARS },
             )
         } ?: throw ManagerFailure("IMPORT_TIMEOUT")
+    }
+
+    private fun Bundle.optionalPreviewList(key: String): List<String> {
+        if (!containsKey(key)) return emptyList()
+        return getStringArrayList(key)?.takeIf { items -> items.size <= 64 && items.all { it.length <= 512 } }
+            ?: throw ManagerFailure("IPC_RESPONSE")
     }
 
     private suspend fun readStorePreview(request: String): Bundle = transact { call ->

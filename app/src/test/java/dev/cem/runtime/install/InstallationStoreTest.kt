@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -102,7 +103,7 @@ class InstallationStoreTest {
     }
 
     @Test
-    fun rejectsUnsupportedOrUngrantedPermissions() {
+    fun rejectsUnsupportedOrUngrantedPermissionsButInstallsDeclarations() {
         val store = InstallationStore(newRoot())
         val manifest = testManifest(permissions = listOf("storage"))
 
@@ -112,14 +113,20 @@ class InstallationStoreTest {
         assertInstallFailure(InstallFailure.UNGRANTED_PERMISSION) {
             installZip(store, testManifest(), granted = setOf("storage"))
         }
-        // The shared parser already rejects declarations outside {storage}.
-        assertInstallFailure(
-            InstallFailure.MANIFEST_REJECTED,
-            InstallFailure.UNSUPPORTED_PERMISSION,
-        ) {
-            installZip(store, testManifest(permissions = listOf("tabs")))
-        }
         assertTrue(store.list().isEmpty())
+
+        // A declaration outside {storage} is structurally valid MV3. It is
+        // retained for consent/compatibility, but is never granted and never
+        // reaches the executable runtime manifest.
+        val declared = installZip(
+            store,
+            testManifest("Declared Only", permissions = listOf("tabs")),
+        )
+        assertEquals(emptySet<String>(), declared.manifest.permissions)
+        assertEquals(emptySet<String>(), declared.grantedPermissions)
+        assertNotNull(declared.compatibility)
+        assertTrue(declared.compatibility!!.permissions.contains("tabs"))
+        assertEquals(listOf(declared.id), store.list().map { it.id })
     }
 
     @Test
@@ -127,7 +134,7 @@ class InstallationStoreTest {
         val store = InstallationStore(newRoot())
         val first = installZip(
             store = store,
-            manifest = testManifest("v1", "1.0"),
+            manifest = testManifest("v1", "1.0", scripts = emptyList()),
             files = mapOf("a.js" to "a".toByteArray()),
         )
         val enabled = store.setEnabled(first.id, true)
@@ -135,7 +142,7 @@ class InstallationStoreTest {
 
         val second = installZip(
             store = store,
-            manifest = testManifest("v2", "2.0"),
+            manifest = testManifest("v2", "2.0", scripts = emptyList()),
             files = mapOf("b.js" to "b".toByteArray()),
             updateId = first.id,
         )
@@ -181,14 +188,14 @@ class InstallationStoreTest {
         val store = InstallationStore(newRoot())
         val first = installZip(
             store = store,
-            manifest = testManifest("v1", "1.0"),
+            manifest = testManifest("v1", "1.0", scripts = emptyList()),
             files = mapOf("a.js" to "a".toByteArray()),
         )
 
         assertInstallFailure(InstallFailure.UNGRANTED_PERMISSION) {
             installZip(
                 store = store,
-                manifest = testManifest("bad", "2.0"),
+                manifest = testManifest("bad", "2.0", scripts = emptyList()),
                 files = mapOf("b.js" to "b".toByteArray()),
                 granted = setOf("storage"),
                 updateId = first.id,
@@ -214,7 +221,7 @@ class InstallationStoreTest {
         val store = InstallationStore(newRoot())
         val first = installZip(
             store = store,
-            manifest = testManifest("keyed", "1.0", key = TestKeys.firstBase64),
+            manifest = testManifest("keyed", "1.0", key = TestKeys.firstBase64, scripts = emptyList()),
             files = mapOf("a.js" to "a".toByteArray()),
         )
 
@@ -399,6 +406,7 @@ class InstallationStoreTest {
         val store = InstallationStore(root)
         val installed = installZip(
             store = store,
+            manifest = testManifest(scripts = emptyList()),
             files = mapOf("nested/dir/file.js" to "x".toByteArray()),
         )
 
@@ -451,5 +459,92 @@ class InstallationStoreTest {
 
         val ids = store.list().map { it.id }
         assertEquals(ids.sorted(), ids)
+    }
+
+    @Test
+    fun readsLegacyV1SnapshotAndLegacyStateSchema() {
+        val root = newRoot()
+        val store = InstallationStore(root)
+        val installed = installZip(store)
+        val directory = root.resolve("extensions").resolve(installed.id)
+
+        writeLegacySnapshot(
+            directory.resolve("snapshot-1.snap"),
+            linkedMapOf(
+                "manifest.json" to testManifest().toByteArray(),
+                "content.js" to TEST_SCRIPT.toByteArray(),
+            ),
+        )
+        val legacyState = """
+            {"schema":1,"extensionId":"${installed.id}","installationId":"${installed.identity.installationId}",
+            "generation":1,"enabled":false,"grantedPermissions":[],"snapshot":"snapshot-1.snap","keyFingerprint":null}
+        """.trimIndent().replace("\n", "")
+        Files.write(directory.resolve("state.json"), legacyState.toByteArray(Charsets.UTF_8))
+
+        val loaded = InstallationStore(root).get(installed.id)
+        assertEquals(InstallSource.ZIP, loaded.source)
+        assertEquals(TEST_SCRIPT, loaded.readText("content.js"))
+        assertEquals(testManifest(), loaded.readText("manifest.json"))
+        assertNotNull(loaded.compatibility)
+    }
+
+    @Test
+    fun installsUnsupportedDeclarationsWithoutExpandingExecutableAuthority() {
+        val manifest = """
+            {"manifest_version":3,"name":"Compatibility","version":"1.0",
+            "permissions":["storage","tabs"],"host_permissions":["<all_urls>"],
+            "background":{"service_worker":"bg.js"},
+            "content_scripts":[{"matches":["http://localhost/*"],"js":["content.js"]}]}
+        """.trimIndent().replace("\n", "")
+        val store = InstallationStore(newRoot())
+
+        val installed = installZip(
+            store = store,
+            manifest = manifest,
+            files = mapOf(
+                "content.js" to TEST_SCRIPT.toByteArray(),
+                "bg.js" to "// unsupported background".toByteArray(),
+            ),
+        )
+
+        assertEquals(setOf("storage"), installed.manifest.permissions)
+        assertEquals(emptySet<String>(), installed.grantedPermissions)
+        assertNotNull(installed.compatibility)
+        val compatibility = installed.compatibility!!
+        assertTrue(compatibility.permissions.toSet().containsAll(setOf("storage", "tabs")))
+        assertTrue(compatibility.unsupported.isNotEmpty())
+        assertEquals(setOf("storage"), compatibility.runtimeManifest.permissions)
+    }
+
+    @Test
+    fun installRejectsMissingExecutableContentScript() {
+        val store = InstallationStore(newRoot())
+
+        assertInstallFailure(InstallFailure.NOT_FOUND) {
+            installZip(
+                store = store,
+                manifest = testManifest(scripts = listOf("missing.js")),
+                files = emptyMap(),
+            )
+        }
+        assertTrue(store.list().isEmpty())
+    }
+
+    @Test
+    fun enforcesStoreWideSnapshotCapacityBeyondThePerPackageLimit() {
+        val store = InstallationStore(
+            newRoot(),
+            InstallLimits(maxStoreBytes = 8_192, minFreeDiskBytes = 0L),
+        )
+        installZip(store, testManifest("first"))
+
+        assertInstallFailure(InstallFailure.STORE_QUOTA_EXCEEDED) {
+            installZip(
+                store = store,
+                manifest = testManifest("second"),
+                files = mapOf("content.js" to ByteArray(16_000) { 'x'.code.toByte() }),
+            )
+        }
+        assertEquals(listOf("first"), store.list().map { it.manifest.name })
     }
 }

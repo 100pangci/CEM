@@ -2,6 +2,24 @@
 
 术语：**通过**须附对应运行环境；**未验证**表示没有对应环境证据；**未实现**表示没有对外实现；**非目标**不做兼容承诺。源码声明不进入“通过”栏。
 
+## Phase 3.0 · 平台与 Chrome 宿主
+
+| 能力 | 独立模块与可信测试 Host | Android Chrome |
+|---|---|---|
+| 大包安装、CRX3、文件化快照 | 验证开发者签名和 Google 发布证明后流式解包；预览与提交使用同一份快照。已有安装与授权通过旧格式读取。样本证据见下文。 | Android 17 / ARM64 的 Play Chrome `158.0.8127.42` 内，AdGuard、Tampermonkey 经 CEM 面板真实预览并安装至 CEM 私有库；不等于在 Chrome 加载。 |
+| Manifest、Capability Registry、API Dispatcher | 合法未支持声明可保留在安装记录中；精确识别可执行脚本子集。能力按构建、场景与证据协商。 | 仍缺普通标签到可信 Profile、Target、Document 和 ExecutionContext 的绑定。 |
+| Content Script、`storage.local` | 可信 Host 按脚本阶段调度。扩展和稳定 Profile 分区；支持 `get`、`getKeys`、`getBytesInUse`、`set`、`remove`、`clear`、`onChanged`。 | 尚未开放生产执行。 |
+| 权限 | 统一的授权判定覆盖 Storage，独立测试覆盖站点与临时授权。 | 可选权限、站点授权和 `activeTab` 用户入口尚未接通。 |
+| 消息、Worker、DNR | 有独立业务实现和测试。 | 消息和事件尚未接入 IPC；Worker 缺 JS 执行后端；DNR 缺请求归属和拦截后端。 |
+| 扩展资源、管理 UI | 内部资源路由绑定安装代际和已授权 Context。界面解析各扩展包的名称与预览简介，预览同时展示声明权限、兼容缺口和站点。 | 原生菜单只在审计过的精确构建上启用。此处本地化不是 `chrome.i18n`；真实扩展 Origin、Popup、Options 和网页资源导航尚未接通。 |
+| 动态脚本、`userScripts`、`storage.session`、自动更新 | 尚未接入 Runtime。 | 尚未开放。 |
+
+`testDebugUnitTest` 从当前 Capability Registry、正式注册的 Runtime 路由和固定 Chromium Schema 生成 `app/build/reports/cem/compatibility.json`，报告范围为 Dispatcher。`runtime.getManifest()` 等本地 JS 成员和事件见下方矩阵。完整上游声明见 [生成的 API catalog](../app/src/main/resources/dev/cem/api/catalog.json)。
+
+### 原样商店包
+
+六款原样包（AdGuard、Tampermonkey、Stylus、Dark Reader、沉浸式翻译、uBlock Origin Lite）都在 JVM 隔离库通过验签、快照提交与重读，均保持默认禁用。AdGuard、Tampermonkey 另在 Play Chrome `158.0.8127.42` 通过 CEM 面板安装及切换启用状态。更新到 `158.0.8127.107` 后，原生菜单正确停用；独立 CEM 的商店预览、名称本地化和已有安装数据不受影响。以上**不是** Chrome 加载或功能运行。样本版本、包指纹及操作见 [官方样本与真机证据](evidence/phase30-extension-baseline.md)。
+
 ## Phase 2 · Android 交付边界
 
 | 能力 | 状态 |
@@ -20,7 +38,7 @@
 | AdGuard `5.6.2.9` | MV3 Worker、Popup、`<all_urls>`、55 个 DNR 规则集 | 未通过验收。用受控站点比较命中规则与未命中请求；命中请求不得到达服务端，关闭扩展后应恢复。不以 DOM 隐藏代替网络拦截。 |
 | Tampermonkey `5.5.1` | MV3 Worker、Options、`userScripts`、`scripting`、`offscreen` 等 | 未通过验收。通过原版扩展的 UI 安装受控用户脚本，匹配站点应执行，排除站点不应执行；重启后应保留，禁用或撤权后新文档不应执行。不以 CEM 直接注入替代。 |
 
-[真机安装预览审计](evidence/phase2-first-slice.md#共享-runtime-与目标扩展真机复验)中，两款原版包均通过验签，但 AdGuard 触发安装资源上限，Tampermonkey 的清单超出已实现子集，两款均未进入执行阶段。修复安装限制也不能替代浏览器提供可信的扩展身份、页面权限和生命周期。签名预览、CEM 启停及 Debug 夹具不是功能通过的证据。
+[Phase 2 真机审计](evidence/phase2-first-slice.md#共享-runtime-与目标扩展真机复验)中，AdGuard 触发旧安装资源上限，Tampermonkey 超出当时的严格清单子集。两项安装限制在 [Phase 3 基线](evidence/phase30-extension-baseline.md)已解决，但浏览器仍未提供经验证的扩展身份、页面权限和生命周期。签名预览、CEM 启停及 Debug 夹具不是功能通过的证据。
 
 ## Phase 1.5 · Android 管理面与执行能力
 

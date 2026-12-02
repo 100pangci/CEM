@@ -1,5 +1,7 @@
 package dev.cem.ui
 
+import dev.cem.contract.CapabilityRecord
+import dev.cem.contract.HostCapability
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -52,6 +54,7 @@ internal data class DiagnosticsSnapshot(
     val extensions: List<DiagnosticExtensionSummary>,
     val lastError: String?,
     val nativeCrxIdSelfTest: String = "NOT_RUN",
+    val capabilities: Map<HostCapability, CapabilityRecord> = emptyMap(),
 )
 
 /**
@@ -110,6 +113,14 @@ internal object DiagnosticsReport {
                 put("injectionTiming", "UNVERIFIED")
                 put("androidChromeExecution", false)
                 put("nativeCrxIdSelfTest", snapshot.nativeCrxIdSelfTest)
+                putJsonObject("capabilities") {
+                    snapshot.capabilities.forEach { (capability, record) ->
+                        putJsonObject(capability.name) {
+                            put("implementation", record.implementation.name)
+                            put("host", record.host.name)
+                        }
+                    }
+                }
                 put("extensionCount", snapshot.extensions.size)
                 put("enabledCount", snapshot.extensions.count { it.enabled })
                 putJsonObject("manifestVersionCounts") {
@@ -122,7 +133,7 @@ internal object DiagnosticsReport {
                 putJsonObject("requestedPermissionCounts") {
                     snapshot.extensions
                         .flatMap { it.requestedPermissions }
-                        .groupingBy { it }
+                        .groupingBy { if (it == "storage") it else "OTHER" }
                         .eachCount()
                         .toSortedMap()
                         .forEach { (permission, count) -> put(permission, count) }
@@ -142,7 +153,7 @@ internal object DiagnosticsReport {
                 }
             }
             putJsonArray("boundaries") {
-                add("Production host capabilities are unverified; HostCapabilities remains empty.")
+                add("Local implementation and Chrome host availability are tracked separately.")
                 add("Injection timing is unverified; document_start, document_end and document_idle are not claimed.")
                 add("The CEM app can install extensions only into its private local snapshots.")
                 add("Android Chrome cannot execute extensions through CEM.")

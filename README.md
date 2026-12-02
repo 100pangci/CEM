@@ -1,6 +1,6 @@
 # CEM — Android Chrome 扩展兼容性研究
 
-目标是在不替换 Chrome APK、不降低浏览器安全机制的前提下，在原版 Android Chrome 上实现 WebExtensions。**Phase 2 首批交付增加 CRX3 与官方商店管理入口，仍不能在原版 Android Chrome 中运行已安装扩展。** 安装或启用扩展不等于在网页中运行。
+目标是在不替换 Chrome APK、不降低浏览器安全机制的前提下，在原版 Android Chrome 上实现 WebExtensions。**Phase 3.0 开发中：独立平台模块和 Chrome 宿主接入并行推进。原版 Android Chrome 中运行已安装扩展尚未放行。** 安装或启用扩展不等于在网页中运行。见 [公共架构契约](docs/PHASE3_CONTRACTS.md) 与 [官方扩展样本清单](docs/evidence/phase30-sample-inventory.json)。
 
 独立 JVM + Node 测试 Host 使用 Manifest 驱动仓库自带的 MV3 夹具，覆盖本地安装、调度、`runtime.id` / `getManifest()`、`storage.local` 和撤销。测试 Host 不连接 Chrome，且只用于受信任夹具。详见 [Phase 1 证据](docs/evidence/phase1-runtime.md)。
 
@@ -23,10 +23,14 @@
 需要 JDK 21、Android SDK Platform 36、Build Tools 36、NDK `28.2.13676358`、CMake `3.22.1`，以及用于 Runtime 夹具的 Node.js 24。将 `JAVA_HOME`、`ANDROID_HOME` 指向已有工具链。Windows Git Bash / Linux：
 
 ```sh
-./gradlew --no-daemon -Pkotlin.compiler.execution.strategy=in-process assembleDebug testDebugUnitTest lintDebug
-python -I tools/verify_native_sources.py
-python -I tools/generate_schema_inventory.py
+./gradlew --no-daemon -Pkotlin.compiler.execution.strategy=in-process assembleDebug assembleDebugAndroidTest testDebugUnitTest lintDebug
+python -I tools/verify_native_sources.py --check
+python -I tools/generate_schema_inventory.py verify
+python -I tools/generate_schema_inventory.py generate --check
+python -I tools/test_generate_schema_inventory.py -v
 ```
+
+`testDebugUnitTest` 同时生成 `app/build/reports/cem/compatibility.json`，用固定 Chromium Schema、Capability Registry 和 Runtime 实际注册路由生成本地 API 兼容报告。真实商店包安装回归默认跳过，按 `OfficialCrxInstallTest` 文档显式提供本地 CRX 路径后才运行，不下载、不入库。
 
 Windows PowerShell 用 `./gradlew.bat`。默认构建为 v0.7.0，Debug APK 生成在 `app/build/outputs/apk/debug/app-debug.apk`。Java 和同进程 CDP 实验各需单独构建显式开启；日常使用选默认构建。仓库只保留源码和脱敏后的实测证据；`artifacts/` 下的原始报告及 APK 仅留本地。
 

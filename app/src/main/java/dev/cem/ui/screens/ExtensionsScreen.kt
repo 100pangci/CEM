@@ -567,6 +567,12 @@ private fun ExtensionCard(
                 values = extension.requestedPermissions.sorted(),
                 emptyText = stringResource(R.string.extension_permissions_none),
             )
+            if (extension.declaredHosts.isNotEmpty()) TagSection(
+                title = stringResource(R.string.extension_declared_hosts), values = extension.declaredHosts, emptyText = "",
+            )
+            if (extension.compatibilityGaps.isNotEmpty()) TagSection(
+                title = stringResource(R.string.extension_compatibility_gaps), values = extension.compatibilityGaps, emptyText = "",
+            )
             TagSection(
                 title = stringResource(R.string.extension_permissions_granted),
                 values = extension.grantedPermissions.sorted(),

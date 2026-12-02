@@ -143,6 +143,9 @@ internal class LocalStorage(
         }
     }
 
+    /** Returns a point-in-time list of keys without exposing mutable storage state. */
+    fun getKeys(partition: StoragePartition): List<String> = lock.withLock { load(partition).keys.toList() }
+
     /**
      * Returns the quota bytes used by stored items selected by [keys], or by every stored item
      * when [keys] is [JsonNull]. Defaults are never counted because they are not stored. As with

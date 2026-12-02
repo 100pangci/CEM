@@ -5,22 +5,30 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.SystemClock
-import dev.cem.bridge.rpc.ExtensionInstallation
-import dev.cem.host.HostCapabilities
+import dev.cem.contract.ExtensionInstallation
+import dev.cem.contract.CapabilityDecision
+import dev.cem.contract.CapabilityRecord
+import dev.cem.contract.CapabilityRegistry
+import dev.cem.contract.CapabilityRequirement
+import dev.cem.contract.HostCapability
 import dev.cem.runtime.ExtensionRuntime
 import dev.cem.runtime.manifest.RunAt
+import dev.cem.runtime.install.ExtensionDisplayMetadata
 import dev.cem.runtime.install.InstallException
 import dev.cem.runtime.install.InstallFailure
 import dev.cem.runtime.install.InstallLimits
 import dev.cem.runtime.install.InstallSource
 import dev.cem.runtime.install.InstallationStore
 import dev.cem.runtime.install.InstalledExtension
+import dev.cem.runtime.install.ResourceSnapshot
 import dev.cem.runtime.install.crx.ChromeWebStore
 import dev.cem.runtime.manifest.ExtensionManifest
+import dev.cem.runtime.manifest.InstallableManifest
 import dev.cem.runtime.storage.LocalStorage
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -49,6 +57,8 @@ internal data class ManagedExtension(
     val icon: Bitmap?,
     val revision: String,
     val source: InstallSource,
+    val declaredHosts: List<String> = emptyList(),
+    val compatibilityGaps: List<String> = emptyList(),
 )
 
 internal data class ImportPreview(
@@ -65,6 +75,11 @@ internal data class ImportPreview(
     val source: InstallSource,
     val extensionId: String?,
     val existingGrants: Set<String>,
+    val unavailablePermissions: List<String> = emptyList(),
+    val optionalPermissions: List<String> = emptyList(),
+    val declaredHosts: List<String> = emptyList(),
+    val compatibilityGaps: List<String> = emptyList(),
+    val description: String? = null,
 )
 
 internal data class HostStatus(
@@ -86,7 +101,6 @@ internal class ManagerRepository private constructor(private val app: Context) {
     private val storage by lazy { LocalStorage(Files.createDirectories(File(app.noBackupFilesDir, "local-storage-v1").toPath())) }
     // Share the existing installation and storage owner. No production Chrome timing is verified.
     private val runtime by lazy { ExtensionRuntime(store, storage, verifiedTimings = emptySet()) }
-    private val stableProfileId by lazy(::loadStableProfileId)
     private val runtimeExecutionLock = Any()
     @Volatile private var runtimeExecutionBridge: RuntimeExecutionBridge? = null
     private val staging by lazy {
@@ -98,6 +112,7 @@ internal class ManagerRepository private constructor(private val app: Context) {
     private val mutableExtensions = MutableStateFlow<List<ManagedExtension>>(emptyList())
     private val mutableHost = MutableStateFlow<HostStatus?>(null)
     private val mutableError = MutableStateFlow<String?>(null)
+    private val capabilityRegistry = CapabilityRegistry.localPlatform
     val extensions = mutableExtensions.asStateFlow()
     val host = mutableHost.asStateFlow()
     val error = mutableError.asStateFlow()
@@ -153,6 +168,7 @@ internal class ManagerRepository private constructor(private val app: Context) {
         if (!importSlot.tryLock()) throw ManagerFailure("IMPORT_BUSY")
         try {
             val previous = write {
+                pending?.prepared?.discard()
                 pending = null
                 updateId?.let(store::get)
             }
@@ -164,19 +180,31 @@ internal class ManagerRepository private constructor(private val app: Context) {
             } catch (_: TimeoutCancellationException) {
                 throw ManagerFailure("IMPORT_TIMEOUT")
             }
-            return write {
-                if (previous != null) {
-                    requireCurrent(previous.identity, previous.generation)
-                    store.checkPreparedUpdate(prepared, previous)
+            return try {
+                write {
+                    if (previous != null) {
+                        requireCurrent(previous.identity, previous.generation)
+                        store.checkPreparedUpdate(prepared, previous)
+                    }
+                    val manifest = prepared.manifest
+                    val display = ExtensionDisplayMetadata.resolve(prepared.compatibility.rawManifest, prepared.resources, displayLocale())
+                    val preview = ImportPreview(
+                        token, display.name, manifest.version.text, manifest.manifestVersion, manifest.permissions,
+                        manifest.patterns(), manifest.patterns(excluded = true), manifest.timings(),
+                        updateId, readIcon(manifest, prepared.resources), prepared.source, prepared.extensionId,
+                        previous?.grantedPermissions.orEmpty(),
+                        unavailablePermissions = (prepared.compatibility.permissions - manifest.permissions).sorted(),
+                        optionalPermissions = prepared.compatibility.optionalPermissions.sorted(),
+                        declaredHosts = prepared.compatibility.declaredHostPatterns(),
+                        compatibilityGaps = prepared.compatibility.compatibilityLabels(),
+                        description = display.description,
+                    )
+                    pending = Pending(token, prepared, previous?.identity, previous?.generation, SystemClock.elapsedRealtime())
+                    preview
                 }
-                val manifest = prepared.manifest
-                pending = Pending(token, prepared, previous?.identity, previous?.generation, SystemClock.elapsedRealtime())
-                ImportPreview(
-                    token, manifest.name, manifest.version.text, manifest.manifestVersion, manifest.permissions,
-                    manifest.patterns(), manifest.patterns(excluded = true), manifest.timings(),
-                    updateId, readIcon(manifest, prepared.files), prepared.source, prepared.extensionId,
-                    previous?.grantedPermissions.orEmpty(),
-                )
+            } catch (error: Throwable) {
+                prepared.discard()
+                throw error
             }
         } catch (exception: Exception) {
             if (exception !is CancellationException && !isNoUpdate(exception)) {
@@ -191,17 +219,28 @@ internal class ManagerRepository private constructor(private val app: Context) {
     suspend fun confirm(token: String, grants: Set<String>) = write {
         val draft = pending?.takeIf { it.token == token } ?: throw ManagerFailure("IMPORT_PREVIEW_EXPIRED")
         pending = null
-        if (SystemClock.elapsedRealtime() - draft.createdAt >= PREVIEW_LIFETIME_MS) {
-            throw ManagerFailure("IMPORT_PREVIEW_EXPIRED")
+        try {
+            if (SystemClock.elapsedRealtime() - draft.createdAt >= PREVIEW_LIFETIME_MS) {
+                throw ManagerFailure("IMPORT_PREVIEW_EXPIRED")
+            }
+            ensureLoaded()
+            val identity = draft.updateIdentity
+            if (identity != null) requireCurrent(identity, checkNotNull(draft.updateGeneration))
+            if (identity == null && extensions.value.size >= MAX_INSTALLS) throw ManagerFailure("INSTALL_LIMIT")
+            publish(runtime.installPrepared(draft.prepared, grants, identity?.extensionId).summary())
+        } catch (error: Throwable) {
+            draft.prepared.discard()
+            throw error
         }
-        ensureLoaded()
-        val identity = draft.updateIdentity
-        if (identity != null) requireCurrent(identity, checkNotNull(draft.updateGeneration))
-        if (identity == null && extensions.value.size >= MAX_INSTALLS) throw ManagerFailure("INSTALL_LIMIT")
-        publish(runtime.installPrepared(draft.prepared, grants, identity?.extensionId).summary())
     }
 
-    suspend fun cancel(token: String) = write { if (pending?.token == token) pending = null }
+    suspend fun cancel(token: String) = write {
+        val current = pending
+        if (current?.token == token) {
+            pending = null
+            current.prepared.discard()
+        }
+    }
 
     suspend fun setEnabled(id: String, enabled: Boolean, expectedRevision: String? = null) = write {
         ensureLoaded()
@@ -236,10 +275,13 @@ internal class ManagerRepository private constructor(private val app: Context) {
         }
     }
 
-    // Only HostProvider's authenticated, process-lifetime session coordinator may call this.
+    // Only HostProvider's authenticated, process-lifetime session coordinator may call these.
     fun reportHost(status: HostStatus?) { mutableHost.value = status }
 
-    val runtimeExecutionReady: Boolean get() = HostCapabilities.production.productionExecutionReady
+    fun capabilityDecision(requirements: Collection<CapabilityRequirement>): CapabilityDecision =
+        capabilityRegistry.negotiate(requirements)
+
+    fun capabilities(): Map<HostCapability, CapabilityRecord> = capabilityRegistry.snapshot()
 
     suspend fun openRuntimeDocument(
         session: String, profile: String, frame: String, document: String, url: String,
@@ -248,8 +290,13 @@ internal class ManagerRepository private constructor(private val app: Context) {
         executionBridge().openDocument(session, profile, frame, document, url, mainFrame, offTheRecord)
     }
 
-    suspend fun runtimePhase(session: String, frame: String, document: String, timing: String): ExecutionPhase =
-        write { executionBridge().phase(session, frame, document, timing) }
+    suspend fun runtimePhase(
+        session: String,
+        profile: String,
+        frame: String,
+        document: String,
+        timing: String,
+    ): ExecutionPhase = write { executionBridge().phase(session, profile, frame, document, timing) }
 
     suspend fun bindRuntimeEndpoint(endpoint: String, context: String): Boolean =
         write { executionBridge().bind(endpoint, context) }
@@ -257,8 +304,8 @@ internal class ManagerRepository private constructor(private val app: Context) {
     suspend fun dispatchRuntimeRequest(endpoint: String, context: String, request: String): ExecutionReply =
         write { executionBridge().dispatch(endpoint, context, request) }
 
-    suspend fun closeRuntimeDocument(session: String, frame: String, document: String) = write {
-        runtimeExecutionBridge?.closeDocument(session, frame, document)
+    suspend fun closeRuntimeDocument(session: String, profile: String, frame: String, document: String) = write {
+        runtimeExecutionBridge?.closeDocument(session, profile, frame, document)
     }
 
     suspend fun closeRuntimeSession(session: String) = write {
@@ -273,27 +320,11 @@ internal class ManagerRepository private constructor(private val app: Context) {
     }
 
     private fun executionBridge(): RuntimeExecutionBridge = synchronized(runtimeExecutionLock) {
-        runtimeExecutionBridge ?: RuntimeExecutionBridge(runtime, ::stableProfileId).also {
-            runtimeExecutionBridge = it
-        }
-    }
-
-    private fun loadStableProfileId(): UUID {
-        val preferences = app.getSharedPreferences("cem-runtime-profile-v1", Context.MODE_PRIVATE)
-        val current = preferences.getString("stable-profile-id", null)
-        if (current != null) {
-            return try {
-                UUID.fromString(current).takeIf { it.toString() == current }
-                    ?: throw ManagerFailure("PROFILE_PARTITION_INVALID")
-            } catch (_: IllegalArgumentException) {
-                throw ManagerFailure("PROFILE_PARTITION_INVALID")
-            }
-        }
-        val created = UUID.randomUUID()
-        if (!preferences.edit().putString("stable-profile-id", created.toString()).commit()) {
-            throw ManagerFailure("PROFILE_PARTITION_UNAVAILABLE")
-        }
-        return created
+        // An observed Profile key is session-scoped. Never assign it the old shared storage
+        // partition or make it persistent without a verified stable-profile resolver.
+        runtimeExecutionBridge ?: RuntimeExecutionBridge(runtime) {
+            throw RuntimeExecutionFailure("PROFILE_PARTITION_UNVERIFIED")
+        }.also { runtimeExecutionBridge = it }
     }
 
     private fun ensureLoaded() {
@@ -308,11 +339,19 @@ internal class ManagerRepository private constructor(private val app: Context) {
         mutableExtensions.value = (extensions.value.filterNot { it.id == extension.id } + extension).sortedBy { it.id }
     }
 
-    private fun InstalledExtension.summary() = ManagedExtension(
-        id, manifest.name, manifest.version.text, manifest.manifestVersion, enabled, manifest.permissions,
-        grantedPermissions, manifest.patterns(), manifest.patterns(excluded = true), manifest.timings(), readIcon(manifest, files()),
-        "${identity.installationId}:$generation", source,
-    )
+    private fun displayLocale(): Locale = app.resources.configuration.locales[0] ?: Locale.ENGLISH
+
+    private fun InstalledExtension.summary(): ManagedExtension {
+        val display = ExtensionDisplayMetadata.resolve(manifestJson, resources, displayLocale())
+        return ManagedExtension(
+            id, display.name, manifest.version.text, manifest.manifestVersion, enabled,
+            compatibility?.permissions?.toSet() ?: manifest.permissions,
+            grantedPermissions, manifest.patterns(), manifest.patterns(excluded = true), manifest.timings(), readIcon(manifest, resources),
+            "${identity.installationId}:$generation", source,
+            declaredHosts = compatibility?.declaredHostPatterns().orEmpty(),
+            compatibilityGaps = compatibility?.compatibilityLabels().orEmpty(),
+        )
+    }
 
     private suspend fun <T> write(action: () -> T): T = withContext(Dispatchers.IO) {
         operations.withLock {
@@ -360,11 +399,20 @@ private fun ExtensionManifest.patterns(excluded: Boolean = false) =
 
 private fun ExtensionManifest.timings() = contentScripts.map { it.runAt.wireName }.distinct()
 
+private fun InstallableManifest.declaredHostPatterns(): List<String> =
+    (hostPermissions + optionalHostPermissions).distinct().sorted()
+
+private fun InstallableManifest.compatibilityLabels(): List<String> =
+    unsupported.map { it.name }.distinct().sorted()
+
 private const val ICON_EDGE = 64
-private fun readIcon(manifest: ExtensionManifest, files: Map<String, ByteArray>): Bitmap? {
+private const val ICON_MAX_BYTES = 256L * 1024L
+private val PNG_MAGIC = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)
+
+private fun readIcon(manifest: ExtensionManifest, resources: ResourceSnapshot): Bitmap? {
     for ((_, path) in manifest.icons.entries.sortedBy { kotlin.math.abs(it.key - ICON_EDGE) }) {
-        val bytes = files[path]?.takeIf { it.size in 8..256 * 1024 } ?: continue
-        if (!bytes.copyOf(8).contentEquals(byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10))) continue
+        val bytes = resources.readBounded(path, ICON_MAX_BYTES) ?: continue
+        if (bytes.size < PNG_MAGIC.size || !bytes.copyOf(PNG_MAGIC.size).contentEquals(PNG_MAGIC)) continue
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
         if (options.outWidth !in 1..512 || options.outHeight !in 1..512 || options.outMimeType != "image/png") continue

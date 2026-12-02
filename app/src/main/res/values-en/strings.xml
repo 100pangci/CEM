@@ -44,6 +44,7 @@
 
     <string name="extension_id">ID: %1$s</string>
     <string name="extension_manifest_version">Manifest V%1$d</string>
+    <string name="extension_description">Extension description</string>
     <string name="extension_source">Source: %1$s</string>
     <string name="source_zip">Local ZIP</string>
     <string name="source_unpacked">Local directory</string>
@@ -159,4 +160,8 @@
     <string name="action_refresh">Refresh</string>
     <string name="action_back">Back</string>
     <string name="not_available">—</string>
+    <string name="extension_declared_hosts">Declared site access (not granted)</string>
+    <string name="extension_compatibility_gaps">Manifest features not yet available</string>
+    <string name="import_not_grantable_permissions">Declared API permissions not available for grant</string>
+    <string name="import_optional_permissions_readonly">Optional permissions (shown, not granted)</string>
 </resources>

@@ -1,3 +1,42 @@
+# Phase 3.0 进度（2026-12-02）
+
+**安装、启用和执行分别验证。** 生产 Chrome 执行保持关闭。Android 17 / ARM64 的 Play Chrome `158.0.8127.42` 已通过 CEM 面板安装和启停两款原样商店扩展；同一设备后来更新到 `158.0.8127.107`，后者不在现有宿主白名单。详见[真机安装证据](evidence/phase30-extension-baseline.md)。
+
+## 本批实际完成（独立模块层）
+
+| 范围 | 状态 |
+|---|---|
+| 共享契约 | `contract/Ids.kt` 统一 `ProfileKey`、`FrameKey`、`DocumentKey`、`InstallationRef`、`ExecutionScope`、`World` 等身份；`bridge/rpc` 过渡为 typealias。`contract/Capabilities.kt` 提供按构建、场景与证据协商的 Capability Registry，生产默认拒绝。 |
+| 安装 | 有界流式 CRX3 验签与解包；CEMSNAP2 每条目 SHA-256（分块边读边算）；旧 CEMSNAP1/CRC 快照继续可读；新导入不再回退到旧严格解析。界限 32 MiB CRX、32 MiB 单条目、192 MiB 总展开、2048 条目、200:1 压缩比、1 GiB 全库。`OfficialCrxInstallTest` 默认跳过。 |
+| Manifest | `parseForInstallation` 区分“无效”和“合法但未支持”；仅精确支持的脚本字段进入 `runtimeManifest`。未知顶层字段可安装但不给执行子集。 |
+| API 与权限 | `ApiDispatcher` 只接受已校验 Context，按已注册路由、授权与参数数量分发；`storage.local` 增加 `getKeys`。`PermissionManager` 提供站点、安装代际、临时 `activeTab` 语义；Android 授予入口尚未接通。 |
+| 消息 | `MessageService` 增加点对点 Port：连接、消息、断开、撤权清理均有界；仅内部可信端点。未接 Runtime IPC。 |
+| Worker | `WorkerManager` 可注入后端的生命周期状态机：有界队列、超时、重试、keepalive、晚回调丢弃、Profile 隔离；无真实 JS/Chrome 后端。 |
+| DNR | `network/dnr` 独立规则模型、静态/动态/会话规则存储、URL/正则匹配与工作预算、两阶段跨扩展冲突解析；无网络宿主。 |
+| 资源 | `ResourceManager` 按安装代际和已授权 Context 提供逻辑 `chrome-extension://` 路径，单次读取 ≤256 KiB；网页访问适配默认拒绝。 |
+| Schema | 固定 Chromium `52bdd217…` 的 19 个命名空间与 feature 文件；生成 catalog、TS 声明和 Kotlin 元数据，全部标为 `DECLARED_NOT_IMPLEMENTED`。生成器 23 项回归通过，`verify` 与 `generate --check` 通过。 |
+| 管理面 | `ManagerRepository` 使用统一能力注册表；诊断导出全部能力状态。预览新增声明权限、兼容缺口和站点展示，仍只有 `storage` 可授权。 |
+| 兼容报告 | `CompatibilityReportTest` 在测试阶段生成 `app/build/reports/cem/compatibility.json`：176 个上游方法中 6 个已注册 Dispatcher 路由，另含能力状态。CI 作为构建产物上传。 |
+
+## 本轮验证结果
+
+- `assembleDebug assembleDebugAndroidTest testDebugUnitTest lintDebug` 和隔离 `deviceSmoke` APK、AndroidTest APK 构建均成功；JVM 373 项，0 失败、0 错误、6 跳过；Lint 16 个 Warning、0 Error。新增本地化测试覆盖 Android 中文地区目录、逐消息回退、占位符、大小限制及重开快照后保持清单和授权原样。
+- 六款原样商店包在 JVM 隔离库通过验签、提交与重读，均默认禁用：AdGuard `5.6.2.9`、Tampermonkey `5.5.1`、Stylus `2.4.18`、Dark Reader `4.9.135`、沉浸式翻译 `1.35.4`、uBlock Origin Lite `2026.1124.1811`。这是安装器证据，不是 Chrome 运行。
+- Chromium 固定源文件 `verify_native_sources.py --check` 通过；Schema `verify`、`generate --check` 与生成器测试通过；Node 脚本语法、Android 审计 27 项与 Windows CMake/CTest 1/1 通过。
+- 真机隔离烟测通过 JNI、CRX 安装与重读、损坏包拒绝、名称本地化；商店实际返回 AdGuard `5.6.2.11`、Tampermonkey `5.5.1`，两款均可预览。CEM 独立 UI 的两款列表/预览显示中文名称；本地自签夹具通过安装、更新、撤销 `storage`、卸载。覆盖安装 CEM 和取消商店预览前后，既有两款扩展的状态和快照 SHA-256 均不变。
+- Play Chrome `158.0.8127.107` 的三点菜单不注入 CEM 项；CEM 诊断为 `Adapter: UNSUPPORTED`、`Menu: UNSUPPORTED`、`UNKNOWN_CHROME_BUILD`。原版 Chrome APK 与浏览数据未替换或清除。修复后的 Chrome 内本地化和“管理”跳转尚未在 `.42` 重测。
+- 暂存区空白检查仅报告固定 Chromium 原样文件 `extensions/common/api/events.json` 的末尾空行，保留原样以匹配上游哈希。本地验证结果不代表远端 CI 结果。
+
+## 明确未完成
+
+- **Chrome 生产执行**：普通标签到可信 Profile/Target/Document/ExecutionContext 绑定仍未建立；不发行任何生产 Host 能力。
+- Android Runtime IPC 尚未被 Chrome Host Adapter 调用；消息、Worker、DNR 和资源都还没有接入真实浏览器后端。
+- 权限：站点、可选权限、`activeTab` 的用户授予/持久化入口未实现；`storage.session`、`sync`、`managed` 未提供。
+- `userScripts`、动态脚本、Popup/Options、真实扩展 Origin、自动商店更新未接通。
+- 新的 Play Chrome 补丁构建需重新审计菜单与宿主绑定后才能开放；普通标签执行没有真机通过证据。
+
+---
+
 # Phase 2.6 进度（2026-12-01）
 
 ## 本轮状态

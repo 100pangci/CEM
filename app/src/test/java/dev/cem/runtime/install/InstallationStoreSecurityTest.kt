@@ -276,8 +276,10 @@ class InstallationStoreSecurityTest {
     @Test
     fun readTextRejectsTraversalAndInvalidEncoding() {
         val store = InstallationStore(newRoot())
+        val manifest = testManifest(scripts = emptyList())
         val installed = installZip(
             store = store,
+            manifest = manifest,
             files = mapOf(
                 "bad.bin" to byteArrayOf(0xC3.toByte(), 0x28),
                 "ok.txt" to "ok".toByteArray(),
@@ -306,7 +308,7 @@ class InstallationStoreSecurityTest {
             installed.readText("missing.txt")
         }
         assertEquals("ok", installed.readText("ok.txt"))
-        assertEquals(testManifest(), installed.readText("manifest.json"))
+        assertEquals(manifest, installed.readText("manifest.json"))
     }
 
     @Test
@@ -392,6 +394,44 @@ class InstallationStoreSecurityTest {
         assertInstallFailure(InstallFailure.INVALID_ROOT) {
             InstallationStore(root)
         }
+    }
+
+    @Test
+    fun rejectsEntriesThatExpandBeyondTheCompressionRatio() {
+        val store = InstallationStore(
+            newRoot(),
+            InstallLimits(
+                maxEntryBytes = 2L * 1024 * 1024,
+                maxTotalBytes = 2L * 1024 * 1024,
+                maxManifestBytes = 512 * 1024,
+                maxCompressionRatio = 10,
+                minFreeDiskBytes = 0L,
+            ),
+        )
+
+        assertInstallFailure(InstallFailure.LIMIT_EXCEEDED) {
+            installZip(
+                store = store,
+                files = mapOf(
+                    "content.js" to TEST_SCRIPT.toByteArray(),
+                    "bomb.bin" to ByteArray(1_000_000),
+                ),
+            )
+        }
+        assertTrue(store.list().isEmpty())
+    }
+
+    @Test
+    fun installFailsWhenTheFreeDiskReserveCannotBeMet() {
+        val store = InstallationStore(
+            newRoot(),
+            InstallLimits(minFreeDiskBytes = Long.MAX_VALUE),
+        )
+
+        assertInstallFailure(InstallFailure.INSUFFICIENT_SPACE) {
+            installZip(store)
+        }
+        assertTrue(store.list().isEmpty())
     }
 
     private fun indexOf(haystack: ByteArray, needle: ByteArray): Int {

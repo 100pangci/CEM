@@ -1,7 +1,8 @@
 package dev.cem.runtime.install
 
-import dev.cem.bridge.rpc.ExtensionInstallation
+import dev.cem.contract.ExtensionInstallation
 import dev.cem.runtime.manifest.ExtensionManifest
+import dev.cem.runtime.manifest.InstallableManifest
 import kotlinx.serialization.json.JsonObject
 
 /**
@@ -10,9 +11,12 @@ import kotlinx.serialization.json.JsonObject
  * [identity] changes (its `installationId` rotates) whenever a new revision is
  * committed. Disabling an extension keeps the identity but increments
  * [generation], which lets the runtime revoke leases bound to an older
- * generation. [readText] reads from the captured, in-memory sealed snapshot and
- * never touches the filesystem, so path strings in an extension cannot reach the
- * host filesystem.
+ * generation. [readText] and [readResource] read on demand from the file-backed
+ * immutable snapshot; untrusted paths never reach the host filesystem directly.
+ *
+ * [compatibility] is the validated install-time view. It is null only if a
+ * future/legacy state cannot be reconstructed, and it must never be treated as
+ * an executable capability set. [manifest] remains the executable subset.
  */
 internal class InstalledExtension internal constructor(
     val identity: ExtensionInstallation,
@@ -25,30 +29,25 @@ internal class InstalledExtension internal constructor(
     internal val keyFingerprint: String?,
     val source: InstallSource,
     val verifiedRelease: VerifiedRelease?,
-    private val files: Map<String, ByteArray>,
+    val compatibility: InstallableManifest?,
+    internal val resources: ResourceSnapshot,
     private val limits: InstallLimits,
 ) {
     val id: String
         get() = identity.extensionId
 
-    fun readText(path: String): String {
-        val normalized = InstallPaths.normalizeFilePath(path, limits)
-        val bytes = files[normalized] ?: throw InstallException(
-            InstallFailure.NOT_FOUND,
-            "file is not part of this extension",
-        )
-        if (bytes.size.toLong() > limits.maxTextBytes) {
-            throw InstallException(
-                InstallFailure.LIMIT_EXCEEDED,
-                "file exceeds the ${limits.maxTextBytes} byte text limit",
-            )
-        }
-        return InstallSupport.decodeUtf8(bytes, InstallFailure.INVALID_TEXT, "extension file")
-    }
+    fun readText(path: String): String = resources.readText(path)
 
-    internal fun files(): Map<String, ByteArray> =
-        java.util.Collections.unmodifiableMap(files)
+    /**
+     * Reads one resource only when it is at most [maxBytes]. Used for optional
+     * display metadata such as icons so a huge rule set is never loaded just to
+     * discard it.
+     */
+    internal fun readResource(path: String, maxBytes: Long): ByteArray? =
+        resources.readBounded(path, maxBytes)
+
+    internal fun resourceSize(path: String): Long? = resources.sizeOf(path)
 
     override fun toString(): String =
-        "InstalledExtension(id=$id, generation=$generation, enabled=$enabled, files=${files.size})"
+        "InstalledExtension(id=$id, generation=$generation, enabled=$enabled, files=${resources.entryCount})"
 }

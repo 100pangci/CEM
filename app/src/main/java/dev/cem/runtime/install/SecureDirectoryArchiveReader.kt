@@ -1,6 +1,5 @@
 package dev.cem.runtime.install
 
-import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.nio.channels.Channels
 import java.nio.channels.SeekableByteChannel
@@ -34,7 +33,7 @@ import java.nio.file.attribute.PosixFilePermission
  * the staging contract rather than an isolation guarantee.
  */
 internal object SecureDirectoryArchiveReader {
-    fun read(source: Path, limits: InstallLimits): Map<String, ByteArray> {
+    fun read(source: Path, limits: InstallLimits, writer: SnapshotWriter) {
         val directory = source.toAbsolutePath().normalize()
         if (Files.isSymbolicLink(directory)) {
             throw InstallException(
@@ -69,9 +68,8 @@ internal object SecureDirectoryArchiveReader {
         @Suppress("UNCHECKED_CAST")
         val secure = stream as SecureDirectoryStream<Path>
 
-        val builder = FileSetBuilder(limits)
         try {
-            secure.use { walk(it, "", 0, builder, limits) }
+            secure.use { walk(it, "", 0, writer, limits) }
         } catch (exception: InstallException) {
             throw exception
         } catch (exception: UnsupportedOperationException) {
@@ -88,20 +86,19 @@ internal object SecureDirectoryArchiveReader {
             )
         }
 
-        if (!builder.contains("manifest.json")) {
+        if (!writer.contains("manifest.json")) {
             throw InstallException(
                 InstallFailure.MISSING_MANIFEST,
                 "unpacked source does not contain manifest.json at its root",
             )
         }
-        return builder.build()
     }
 
     private fun walk(
         directory: SecureDirectoryStream<Path>,
         prefix: String,
         depth: Int,
-        builder: FileSetBuilder,
+        writer: SnapshotWriter,
         limits: InstallLimits,
     ) {
         if (depth > limits.maxDirectoryDepth) {
@@ -128,7 +125,7 @@ internal object SecureDirectoryArchiveReader {
                 )
                 attributes.isDirectory -> {
                     requirePrivateDirectory(directory, namePath)
-                    builder.addDirectory(relative)
+                    writer.addDirectory(relative)
                     val child = try {
                         directory.newDirectoryStream(namePath, LinkOption.NOFOLLOW_LINKS)
                     } catch (exception: IOException) {
@@ -147,7 +144,7 @@ internal object SecureDirectoryArchiveReader {
                     }
                     @Suppress("UNCHECKED_CAST")
                     val secureChild = child as SecureDirectoryStream<Path>
-                    secureChild.use { walk(it, relative, depth + 1, builder, limits) }
+                    secureChild.use { walk(it, relative, depth + 1, writer, limits) }
                 }
                 attributes.isRegularFile -> {
                     if (relative == "manifest.json") {
@@ -163,8 +160,7 @@ internal object SecureDirectoryArchiveReader {
                             "unpacked file '$relative' exceeds the ${limits.maxEntryBytes} byte limit",
                         )
                     }
-                    val bytes = readFile(directory, namePath, limits)
-                    builder.addFile(relative, bytes)
+                    streamFile(directory, namePath, relative, attributes.size(), writer)
                 }
                 else -> throw InstallException(
                     InstallFailure.INVALID_PATH,
@@ -198,11 +194,13 @@ internal object SecureDirectoryArchiveReader {
         }
     }
 
-    private fun readFile(
+    private fun streamFile(
         directory: SecureDirectoryStream<Path>,
         name: Path,
-        limits: InstallLimits,
-    ): ByteArray {
+        relative: String,
+        expectedBytes: Long,
+        writer: SnapshotWriter,
+    ) {
         val options: Set<OpenOption> = setOf(
             StandardOpenOption.READ,
             LinkOption.NOFOLLOW_LINKS,
@@ -217,23 +215,7 @@ internal object SecureDirectoryArchiveReader {
             )
         }
         channel.use {
-            val input = Channels.newInputStream(it)
-            val output = ByteArrayOutputStream(minOf(limits.maxEntryBytes, 8_192L).toInt())
-            val buffer = ByteArray(8 * 1024)
-            var total = 0L
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                total += read
-                if (total > limits.maxEntryBytes) {
-                    throw InstallException(
-                        InstallFailure.LIMIT_EXCEEDED,
-                        "unpacked file exceeds the ${limits.maxEntryBytes} byte limit",
-                    )
-                }
-                output.write(buffer, 0, read)
-            }
-            return output.toByteArray()
+            writer.addFile(relative, expectedBytes, Channels.newInputStream(it))
         }
     }
 

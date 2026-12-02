@@ -34,7 +34,7 @@ class RuntimeExecutionBridgeTest {
             LocalStorage(Files.createDirectories(root.resolve("storage"))),
             RunAt.entries.toSet(),
         )
-        val bridge = RuntimeExecutionBridge(runtime) { profile }
+        val bridge = RuntimeExecutionBridge(runtime) { _ -> profile }
         try {
             val extension = runtime.installZip(fixtureZip(), setOf("storage"))
             val enabledExtension = runtime.setEnabled(extension.id, true)
@@ -49,7 +49,7 @@ class RuntimeExecutionBridgeTest {
                 offTheRecord = false,
             )
 
-            val phase = bridge.phase(identity.session, identity.frame, identity.document, RunAt.DOCUMENT_IDLE.wireName)
+            val phase = bridge.phase(identity.session, identity.profile, identity.frame, identity.document, RunAt.DOCUMENT_IDLE.wireName)
             assertTrue(phase.unavailable.isEmpty())
             assertEquals(1, phase.batches.size)
             val batch = phase.batches.single()
@@ -71,6 +71,10 @@ class RuntimeExecutionBridgeTest {
             assertEquals("null", Json.parseToJsonElement(write.wire).jsonObject["value"].toString())
             assertEquals(batch.endpoint, write.events.single().endpoint)
             assertEquals("storage.onChanged", write.events.single().name)
+            val keys = bridge.dispatch(batch.endpoint, context, """{"method":"storage.local.getKeys","args":[]}""")
+            assertEquals("[\"visits\"]", Json.parseToJsonElement(keys.wire).jsonObject["value"].toString())
+            val missing = bridge.dispatch(batch.endpoint, context, """{"method":"storage.sync.get","args":[]}""")
+            assertEquals("API_UNAVAILABLE", Json.parseToJsonElement(missing.wire).jsonObject["error"]?.jsonPrimitive?.content)
 
             runtime.setEnabled(extension.id, false)
             val stale = bridge.dispatch(
@@ -79,7 +83,7 @@ class RuntimeExecutionBridgeTest {
                 """{"method":"storage.local.get","args":[]}""",
             )
             assertEquals("INVALID_CONTEXT", Json.parseToJsonElement(stale.wire).jsonObject["error"]?.jsonPrimitive?.content)
-            bridge.closeDocument(identity.session, identity.frame, identity.document)
+            bridge.closeDocument(identity.session, identity.profile, identity.frame, identity.document)
             assertFalse(bridge.bind(batch.endpoint, UUID.randomUUID().toString()))
         } finally {
             bridge.close()
@@ -88,9 +92,82 @@ class RuntimeExecutionBridgeTest {
     }
 
     @Test
-    fun privateSubframeAndNonWebDocumentsAreRejectedBeforeRuntimeScheduling() {
+    fun multipleTimingPhasesReuseOneEndpointAndExecutionContext() {
         val runtime = newRuntime()
-        val bridge = RuntimeExecutionBridge(runtime) { profile }
+        val bridge = RuntimeExecutionBridge(runtime) { _ -> profile }
+        try {
+            val manifest = """
+                {
+                  "manifest_version": 3,
+                  "name": "two-phase",
+                  "version": "1.0",
+                  "content_scripts": [
+                    {"matches": ["http://localhost/*"], "js": ["start.js"], "run_at": "document_start"},
+                    {"matches": ["http://localhost/*"], "js": ["idle.js"], "run_at": "document_idle"}
+                  ]
+                }
+            """.trimIndent().toByteArray()
+            runtime.installZip(
+                zip(
+                    mapOf(
+                        "manifest.json" to manifest,
+                        "start.js" to "globalThis.started = true;".toByteArray(),
+                        "idle.js" to "globalThis.idled = true;".toByteArray(),
+                    ),
+                ).inputStream(),
+            ).also { runtime.setEnabled(it.id, true) }
+            val id = newIdentity()
+            bridge.openDocument(id.session, id.profile, id.frame, id.document, "http://localhost/first.html", true, false)
+
+            val start = bridge.phase(id.session, id.profile, id.frame, id.document, RunAt.DOCUMENT_START.wireName).batches.single()
+            assertTrue(bridge.bind(start.endpoint, "11111111-1111-4111-8111-111111111111"))
+            val idle = bridge.phase(id.session, id.profile, id.frame, id.document, RunAt.DOCUMENT_IDLE.wireName).batches.single()
+
+            assertEquals(start.endpoint, idle.endpoint)
+            assertTrue(bridge.bind(idle.endpoint, "11111111-1111-4111-8111-111111111111"))
+        } finally {
+            bridge.close()
+            runtime.close()
+        }
+    }
+
+    @Test
+    fun profileScopedDocumentsDoNotCloseOrShareStorageWithEachOther() {
+        val runtime = newRuntime()
+        val stablePartitions = mutableMapOf<String, UUID>()
+        val bridge = RuntimeExecutionBridge(runtime) { key -> stablePartitions.getOrPut(key.value) { UUID.randomUUID() } }
+        try {
+            val extension = runtime.installZip(fixtureZip(), setOf("storage"))
+            runtime.setEnabled(extension.id, true)
+            val first = newIdentity()
+            val secondProfile = UUID.randomUUID().toString()
+            bridge.openDocument(first.session, first.profile, first.frame, first.document, "http://localhost/first.html", true, false)
+            bridge.openDocument(first.session, secondProfile, first.frame, first.document, "http://localhost/first.html", true, false)
+
+            val firstEndpoint = bridge.phase(first.session, first.profile, first.frame, first.document, RunAt.DOCUMENT_IDLE.wireName).batches.single().endpoint
+            val secondEndpoint = bridge.phase(first.session, secondProfile, first.frame, first.document, RunAt.DOCUMENT_IDLE.wireName).batches.single().endpoint
+            assertFalse(firstEndpoint == secondEndpoint)
+            val firstContext = "11111111-1111-4111-8111-111111111111"
+            val secondContext = "22222222-2222-4222-8222-222222222222"
+            assertTrue(bridge.bind(firstEndpoint, firstContext))
+            assertTrue(bridge.bind(secondEndpoint, secondContext))
+            bridge.dispatch(firstEndpoint, firstContext, """{"method":"storage.local.set","args":[{"scope":"first"}]}""")
+
+            val isolatedRead = bridge.dispatch(secondEndpoint, secondContext, """{"method":"storage.local.get","args":["scope"]}""")
+            assertEquals("{}", Json.parseToJsonElement(isolatedRead.wire).jsonObject["value"].toString())
+            bridge.closeDocument(first.session, first.profile, first.frame, first.document)
+            val stillOpen = bridge.dispatch(secondEndpoint, secondContext, """{"method":"storage.local.get","args":[]}""")
+            assertEquals("{}", Json.parseToJsonElement(stillOpen.wire).jsonObject["value"].toString())
+        } finally {
+            bridge.close()
+            runtime.close()
+        }
+    }
+
+    @Test
+    fun privateProfilesAreRejectedAndSubframesAreAcceptedWhileNonWebDocumentsRemainRejected() {
+        val runtime = newRuntime()
+        val bridge = RuntimeExecutionBridge(runtime) { _ -> profile }
         try {
             val id = newIdentity()
             val privateFailure = org.junit.Assert.assertThrows(RuntimeExecutionFailure::class.java) {
@@ -98,10 +175,9 @@ class RuntimeExecutionBridgeTest {
             }
             assertEquals("PROFILE_UNSUPPORTED", privateFailure.code)
 
-            val frameFailure = org.junit.Assert.assertThrows(RuntimeExecutionFailure::class.java) {
-                bridge.openDocument(id.session, id.profile, id.frame, id.document, "https://example.test/", false, false)
-            }
-            assertEquals("FRAME_UNSUPPORTED", frameFailure.code)
+            bridge.openDocument(id.session, id.profile, id.frame, id.document, "https://example.test/", false, false)
+            assertTrue(bridge.phase(id.session, id.profile, id.frame, id.document, RunAt.DOCUMENT_IDLE.wireName).batches.isEmpty())
+            bridge.closeDocument(id.session, id.profile, id.frame, id.document)
 
             val urlFailure = org.junit.Assert.assertThrows(RuntimeExecutionFailure::class.java) {
                 bridge.openDocument(id.session, id.profile, id.frame, id.document, "file:///tmp/test.html", true, false)
@@ -116,13 +192,13 @@ class RuntimeExecutionBridgeTest {
     @Test
     fun closingTransportSessionRevokesEveryEndpoint() {
         val runtime = newRuntime()
-        val bridge = RuntimeExecutionBridge(runtime) { profile }
+        val bridge = RuntimeExecutionBridge(runtime) { _ -> profile }
         try {
             val extension = runtime.installZip(fixtureZip(), setOf("storage"))
             runtime.setEnabled(extension.id, true)
             val id = newIdentity()
             bridge.openDocument(id.session, id.profile, id.frame, id.document, "http://localhost/first.html", true, false)
-            val endpoint = bridge.phase(id.session, id.frame, id.document, RunAt.DOCUMENT_IDLE.wireName).batches.single().endpoint
+            val endpoint = bridge.phase(id.session, id.profile, id.frame, id.document, RunAt.DOCUMENT_IDLE.wireName).batches.single().endpoint
             assertTrue(bridge.bind(endpoint, UUID.randomUUID().toString()))
 
             bridge.closeSession(id.session)

@@ -368,6 +368,7 @@ internal class CemViewModel(application: Application) : AndroidViewModel(applica
                 )
             },
             lastError = error.value,
+            capabilities = repository.capabilities(),
         )
     }
 }

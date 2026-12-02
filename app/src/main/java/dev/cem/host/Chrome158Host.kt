@@ -23,17 +23,17 @@ internal class Chrome158Host private constructor(
     private val ui = Handler(Looper.getMainLooper())
     private val hooks = mutableListOf<HookHandle>()
     private val tabs = mutableListOf<ObservedTab>()
-    private val profiles = mutableListOf<Pair<WeakReference<Any>, ProfileKey>>()
+    private val profiles = mutableListOf<Pair<WeakReference<Any>, HostProfileKey>>()
     private val lab = JavaExecutionLab(abi, ui, token, report)
     private val deadline = SystemClock.elapsedRealtime() + 90_000L
     private var events = 0
     private var running = false
 
-    private class ObservedTab(tab: Any, val key: TabKey) {
+    private class ObservedTab(tab: Any, val key: HostTabKey) {
         val ref = WeakReference(tab)
         var contents: WeakReference<Any>? = null
         var proxy: WeakReference<Any>? = null
-        var contentsKey: ContentsKey? = null
+        var contentsKey: HostContentsKey? = null
         var admitted = false
         var generation: Any = Any() // Revocation only; not a DocumentKey.
         var executed = false
@@ -118,14 +118,14 @@ internal class Chrome158Host private constructor(
             val key = profiles.firstOrNull { it.first.get() === profile }?.second ?: run {
                 profiles.removeAll { it.first.get() == null }
                 if (profiles.size >= 8) return
-                ProfileKey(browser, UUID.randomUUID(), false).also { profiles.add(WeakReference(profile) to it) }
+                HostProfileKey(browser, UUID.randomUUID(), false).also { profiles.add(WeakReference(profile) to it) }
             }
             if (tabs.size >= 16) {
                 val index = tabs.indexOfFirst { !it.admitted }
                 if (index < 0) return
                 tabs.removeAt(index).invalidate()
             }
-            entry = ObservedTab(tab, TabKey(key, abi.tabId.invoke(tab) as Int, UUID.randomUUID()))
+            entry = ObservedTab(tab, HostTabKey(key, abi.tabId.invoke(tab) as Int, UUID.randomUUID()))
             tabs.add(entry)
         }
         refreshContents(entry, tab)
@@ -137,7 +137,7 @@ internal class Chrome158Host private constructor(
         } ?: return null
         if (entry.contents?.get() !== current) {
             val old = entry.contentsKey
-            val key = ContentsKey(entry.key, UUID.randomUUID())
+            val key = HostContentsKey(entry.key, UUID.randomUUID())
             entry.invalidate()
             entry.contents = WeakReference(current)
             entry.proxy = null
@@ -159,13 +159,13 @@ internal class Chrome158Host private constructor(
         return null
     }
 
-    private inline fun scoped(proxy: Any, block: (ObservedTab, ContentsKey) -> Unit) {
+    private inline fun scoped(proxy: Any, block: (ObservedTab, HostContentsKey) -> Unit) {
         val entry = tabs.firstOrNull { it.admitted && it.proxy?.get() === proxy } ?: return
         val key = entry.contentsKey ?: return
         block(entry, key)
     }
 
-    private fun frame(contents: ContentsKey, args: List<Any?>) = FrameKey(contents, FrameHostId(args[0] as Int, args[1] as Int))
+    private fun frame(contents: HostContentsKey, args: List<Any?>) = HostFrameKey(contents, HostFrameHostId(args[0] as Int, args[1] as Int))
 
     private fun startFixture(entry: ObservedTab, route: JavaExecutionLab.Route) {
         if (!running || SystemClock.elapsedRealtime() >= deadline || entry !in tabs) return

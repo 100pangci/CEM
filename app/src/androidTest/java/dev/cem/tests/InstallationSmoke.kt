@@ -7,6 +7,7 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Bundle
 import dev.cem.runtime.ExtensionRuntime
+import dev.cem.runtime.install.ExtensionDisplayMetadata
 import dev.cem.runtime.install.InstallException
 import dev.cem.runtime.install.InstallFailure
 import dev.cem.runtime.install.InstallSource
@@ -28,6 +29,7 @@ import java.security.KeyPairGenerator
 import java.security.MessageDigest
 import java.security.Signature
 import java.util.Base64
+import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -58,6 +60,7 @@ class InstallationSmoke : Instrumentation() {
             log.appendLine("nativeCrxIdSelfTest=PASSED")
             checkLocalInstall()
             log.appendLine("localSignedCrxPreviewCommitReloadTamper=PASSED")
+            log.appendLine("localSignedCrxLocalizedDisplay=PASSED")
             if (compareNetwork) compareAppNetwork(log)
             if (auditStoreTargets) auditStoreTargets(log)
             if (fetchPublic) checkPublicOffer(log)
@@ -71,6 +74,7 @@ class InstallationSmoke : Instrumentation() {
             result = Activity.RESULT_OK
         } catch (e: Exception) {
             log.appendLine("installationSmoke=FAILED:${e.javaClass.simpleName}:${(e as? InstallException)?.failure ?: ""}")
+            log.appendLine(e.stackTraceToString().lineSequence().take(24).joinToString("\n"))
         } catch (e: LinkageError) {
             log.appendLine("installationSmoke=FAILED:${e.javaClass.simpleName}")
         } finally {
@@ -87,7 +91,11 @@ class InstallationSmoke : Instrumentation() {
             check(preview.extensionId == id && store.list().isEmpty())
             val installed = store.installPrepared(preview, setOf("storage"), null)
             check(installed.source == InstallSource.SIGNED_CRX && !installed.enabled)
-            check(InstallationStore(root).get(id).verifiedRelease == installed.verifiedRelease)
+            val reloaded = InstallationStore(root).get(id)
+            check(reloaded.verifiedRelease == installed.verifiedRelease)
+            check(reloaded.manifestJson == preview.compatibility.rawManifest && reloaded.manifest.name == "__MSG_name__")
+            val display = ExtensionDisplayMetadata.resolve(reloaded.manifestJson, reloaded.resources, Locale.ENGLISH)
+            check(display.name == "CEM device smoke")
             archive[archive.lastIndex] = (archive.last().toInt() xor 1).toByte()
             check(runCatching { store.prepareCrx(archive.inputStream()) }.exceptionOrNull() is InstallException)
             check(store.get(id).identity == installed.identity)
@@ -219,7 +227,10 @@ class InstallationSmoke : Instrumentation() {
         val payload = ByteArrayOutputStream().also { raw ->
             ZipOutputStream(raw).use { zip ->
                 zip.putNextEntry(ZipEntry("manifest.json"))
-                zip.write("""{"manifest_version":3,"name":"CEM device smoke","version":"1.0","permissions":["storage"]}""".toByteArray())
+                zip.write("""{"manifest_version":3,"name":"__MSG_name__","default_locale":"en","version":"1.0","permissions":["storage"]}""".toByteArray())
+                zip.closeEntry()
+                zip.putNextEntry(ZipEntry("_locales/en/messages.json"))
+                zip.write("""{"name":{"message":"CEM device smoke"}}""".toByteArray())
                 zip.closeEntry()
             }
         }.toByteArray()

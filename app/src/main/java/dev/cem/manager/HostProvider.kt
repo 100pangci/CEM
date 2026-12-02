@@ -10,6 +10,8 @@ import android.os.Bundle
 import android.os.IBinder
 import android.os.Parcel
 import android.os.RemoteException
+import dev.cem.contract.CapabilityRequirement
+import dev.cem.contract.HostCapability
 import dev.cem.runtime.install.InstallPaths
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
@@ -154,7 +156,7 @@ class HostProvider : ContentProvider() {
 
     @Suppress("DEPRECATION")
     private fun runtimeCall(method: String, extras: Bundle): Bundle {
-        if (!repo.runtimeExecutionReady) return failure("EXECUTION_UNVERIFIED")
+        if (extras.getInt("runtimeSchema", -1) != HostProtocol.RUNTIME_SCHEMA) return failure("IPC_SCHEMA")
         return try {
             runBlocking {
                 withTimeoutOrNull(CALL_BUDGET_MS) {
@@ -170,16 +172,40 @@ class HostProvider : ContentProvider() {
                                 ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
                             val offTheRecord = extras.get("offTheRecord") as? Boolean
                                 ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
+                            capabilityFailure(
+                                if (mainFrame) "document.open.main_frame" else "document.open.subframe",
+                                HostCapability.TAB_LIFECYCLE,
+                                HostCapability.TARGET_IDENTITY,
+                                HostCapability.PROFILE_IDENTITY,
+                                HostCapability.DOCUMENT_IDENTITY,
+                                HostCapability.FRAME_LIFECYCLE,
+                                HostCapability.CONTENT_SCRIPT,
+                            )?.let { return@withTimeoutOrNull it }
                             repo.openRuntimeDocument(session, profile, frame, document, url, mainFrame, offTheRecord)
                             success()
                         }
                         HostProtocol.RUNTIME_PHASE -> {
                             val session = uuidField(extras, "session") ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
+                            val profile = uuidField(extras, "profile") ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
                             val frame = uuidField(extras, "frame") ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
                             val document = uuidField(extras, "document") ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
                             val timing = extras.getString("timing")?.takeIf { it.length <= 32 }
                                 ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
-                            val phase = repo.runtimePhase(session, frame, document, timing)
+                            val timingCapability = when (timing) {
+                                "document_start" -> HostCapability.DOCUMENT_START
+                                "document_end" -> HostCapability.DOCUMENT_END
+                                "document_idle" -> HostCapability.DOCUMENT_IDLE
+                                else -> return@withTimeoutOrNull failure("IPC_SCHEMA")
+                            }
+                            capabilityFailure(
+                                "content_script.$timing",
+                                HostCapability.CONTENT_SCRIPT,
+                                HostCapability.EXTENSION_RESOURCE,
+                                HostCapability.ISOLATED_WORLD,
+                                HostCapability.MULTIPLE_WORLDS,
+                                timingCapability,
+                            )?.let { return@withTimeoutOrNull it }
+                            val phase = repo.runtimePhase(session, profile, frame, document, timing)
                             success().apply {
                                 putParcelableArrayList("batches", ArrayList(phase.batches.map { batch ->
                                     Bundle().apply {
@@ -206,6 +232,16 @@ class HostProvider : ContentProvider() {
                         HostProtocol.RUNTIME_BIND -> {
                             val endpoint = uuidField(extras, "endpoint") ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
                             val contextId = uuidField(extras, "context") ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
+                            capabilityFailure(
+                                "execution_context.bind",
+                                HostCapability.TARGET_IDENTITY,
+                                HostCapability.PROFILE_IDENTITY,
+                                HostCapability.DOCUMENT_IDENTITY,
+                                HostCapability.FRAME_LIFECYCLE,
+                                HostCapability.ISOLATED_WORLD,
+                                HostCapability.MULTIPLE_WORLDS,
+                                HostCapability.RUNTIME_MESSAGING,
+                            )?.let { return@withTimeoutOrNull it }
                             if (repo.bindRuntimeEndpoint(endpoint, contextId)) success() else failure("INVALID_CONTEXT")
                         }
                         HostProtocol.RUNTIME_DISPATCH -> {
@@ -213,6 +249,12 @@ class HostProvider : ContentProvider() {
                             val contextId = uuidField(extras, "context") ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
                             val request = extras.getString("request")?.takeIf { it.length <= 65_536 }
                                 ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
+                            capabilityFailure(
+                                "api.storage.local",
+                                HostCapability.RUNTIME_MESSAGING,
+                                HostCapability.API_DISPATCH,
+                                HostCapability.STORAGE_API,
+                            )?.let { return@withTimeoutOrNull it }
                             val reply = repo.dispatchRuntimeRequest(endpoint, contextId, request)
                             success().apply {
                                 putString("reply", reply.wire)
@@ -227,9 +269,10 @@ class HostProvider : ContentProvider() {
                         }
                         HostProtocol.RUNTIME_CLOSE_DOCUMENT -> {
                             val session = uuidField(extras, "session") ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
+                            val profile = uuidField(extras, "profile") ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
                             val frame = uuidField(extras, "frame") ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
                             val document = uuidField(extras, "document") ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
-                            repo.closeRuntimeDocument(session, frame, document)
+                            repo.closeRuntimeDocument(session, profile, frame, document)
                             success()
                         }
                         HostProtocol.RUNTIME_CLOSE_SESSION -> {
@@ -243,6 +286,18 @@ class HostProvider : ContentProvider() {
             }
         } catch (exception: Exception) {
             failure(managerErrorCode(exception))
+        }
+    }
+
+    private fun capabilityFailure(scenario: String, vararg capabilities: HostCapability): Bundle? {
+        val decision = repo.capabilityDecision(capabilities.map { CapabilityRequirement(it, scenario) })
+        if (decision.allowed) return null
+        val first = decision.failures.first()
+        return failure("CAPABILITY_UNAVAILABLE").apply {
+            putString("capability", first.capability.name)
+            putString("status", first.status.name)
+            putString("reason", first.reason.take(256))
+            putStringArrayList("missingCapabilities", ArrayList(decision.failures.map { it.capability.name }.distinct()))
         }
     }
 
@@ -263,12 +318,17 @@ class HostProvider : ContentProvider() {
                     putBoolean("ready", true)
                     putString("id", checkNotNull(preview.extensionId))
                     putString("name", preview.name)
+                    preview.description?.let { putString("description", it) }
                     putString("version", preview.version)
                     putInt("manifestVersion", preview.manifestVersion)
                     putStringArrayList("permissions", ArrayList(preview.requestedPermissions.sorted()))
                     putStringArrayList("matches", ArrayList(preview.matches))
                     putStringArrayList("excludes", ArrayList(preview.excludeMatches))
                     putStringArrayList("timings", ArrayList(preview.timings))
+                    putStringArrayList("unavailablePermissions", preview.unavailablePermissions.wirePreviewList())
+                    putStringArrayList("optionalPermissions", preview.optionalPermissions.wirePreviewList())
+                    putStringArrayList("declaredHosts", preview.declaredHosts.wirePreviewList())
+                    putStringArrayList("compatibilityGaps", preview.compatibilityGaps.wirePreviewList())
                 }
             }
             HostProtocol.STORE_CONFIRM -> {
@@ -289,6 +349,8 @@ class HostProvider : ContentProvider() {
             else -> failure("IPC_METHOD")
         }
     }
+
+    private fun List<String>.wirePreviewList(): ArrayList<String> = ArrayList(take(64).map { it.take(512) })
 
     private fun linkDeath(token: IBinder, onDeath: () -> Unit): Boolean = try {
         if (token is Binder || !token.isBinderAlive) false else {

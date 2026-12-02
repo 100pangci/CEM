@@ -37,6 +37,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.cem.manager.ImportPreview
 import dev.cem.probe.R
@@ -313,6 +314,12 @@ private fun PreviewBody(
             }
         }
 
+        preview.description?.takeIf(String::isNotBlank)?.let {
+            SectionCard(title = stringResource(R.string.extension_description)) {
+                Text(it, maxLines = 4, overflow = TextOverflow.Ellipsis)
+            }
+        }
+
         SectionCard(title = stringResource(R.string.import_permissions_title)) {
             val requested = preview.requestedPermissions.sorted()
             if (requested.isEmpty()) {
@@ -389,6 +396,20 @@ private fun PreviewBody(
         }
 
         SectionCard {
+            if (preview.unavailablePermissions.isNotEmpty()) TagSection(
+                title = stringResource(R.string.import_not_grantable_permissions),
+                values = preview.unavailablePermissions, emptyText = "",
+            )
+            if (preview.optionalPermissions.isNotEmpty()) TagSection(
+                title = stringResource(R.string.import_optional_permissions_readonly),
+                values = preview.optionalPermissions, emptyText = "",
+            )
+            if (preview.declaredHosts.isNotEmpty()) TagSection(
+                title = stringResource(R.string.extension_declared_hosts), values = preview.declaredHosts, emptyText = "",
+            )
+            if (preview.compatibilityGaps.isNotEmpty()) TagSection(
+                title = stringResource(R.string.extension_compatibility_gaps), values = preview.compatibilityGaps, emptyText = "",
+            )
             TagSection(
                 title = stringResource(R.string.import_matches_title),
                 values = preview.matches,

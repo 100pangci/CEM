@@ -21,6 +21,7 @@ internal object HostProtocol {
     val uri: Uri get() = Uri.parse("content://$AUTHORITY")
     const val CHROME = "com.android.chrome"
     const val SCHEMA = 1
+    const val RUNTIME_SCHEMA = 2
     const val REGISTER = "register"
     const val LIST = "list"
     const val ENABLE = "enable"
@@ -56,6 +57,11 @@ internal data class HostStorePreview(
     val matches: List<String>,
     val excludeMatches: List<String>,
     val timings: List<String>,
+    val unavailablePermissions: List<String>,
+    val optionalPermissions: List<String>,
+    val declaredHosts: List<String>,
+    val compatibilityGaps: List<String>,
+    val description: String? = null,
 )
 
 internal fun acceptsChromeCaller(uid: Int, chromeUid: Int, packages: List<String>, keys: List<String>): Boolean =

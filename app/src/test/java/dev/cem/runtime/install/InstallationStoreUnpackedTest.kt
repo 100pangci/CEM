@@ -38,7 +38,8 @@ class InstallationStoreUnpackedTest {
     @Test
     fun installsPrivateUnpackedDirectoryWhenSupported() {
         val source = temporary.newFolder("source").toPath()
-        Files.write(source.resolve("manifest.json"), testManifest().toByteArray())
+        val manifest = testManifest(scripts = listOf("nested/content.js"))
+        Files.write(source.resolve("manifest.json"), manifest.toByteArray())
         Files.createDirectory(source.resolve("nested"))
         Files.write(source.resolve("nested/content.js"), TEST_SCRIPT.toByteArray())
         val store = InstallationStore(temporary.newFolder("root").toPath())
@@ -51,7 +52,7 @@ class InstallationStoreUnpackedTest {
 
         assertFalse(installed.enabled)
         assertEquals(TEST_SCRIPT, installed.readText("nested/content.js"))
-        assertEquals(testManifest(), installed.readText("manifest.json"))
+        assertEquals(manifest, installed.readText("manifest.json"))
         assertEquals(1, store.list().size)
     }
 

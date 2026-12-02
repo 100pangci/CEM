@@ -1,24 +1,33 @@
 package dev.cem.runtime
 
-import dev.cem.bridge.rpc.DocumentKey
-import dev.cem.bridge.rpc.ExtensionInstallation
-import dev.cem.bridge.rpc.FrameKey
+import dev.cem.contract.DocumentKey
+import dev.cem.contract.ExecutionScope
+import dev.cem.contract.ExtensionInstallation
+import dev.cem.contract.FrameKey
+import dev.cem.contract.InstallationRef
 import dev.cem.bridge.rpc.HostContextTable
 import dev.cem.bridge.rpc.HostIngress
 import dev.cem.bridge.rpc.LeaseBinding
 import dev.cem.bridge.rpc.LeaseGrant
 import dev.cem.bridge.rpc.LeaseHandle
-import dev.cem.bridge.rpc.ProfileKey
-import dev.cem.bridge.rpc.RpcJsonPreScan
-import dev.cem.bridge.rpc.RpcJsonPreScanResult
+import dev.cem.contract.ProfileKey
 import dev.cem.bridge.rpc.RpcPermissionGate
-import dev.cem.bridge.rpc.TransportSessionId
-import dev.cem.bridge.rpc.World
+import dev.cem.contract.TransportSessionId
+import dev.cem.contract.World
+import dev.cem.runtime.api.ApiDispatcher
+import dev.cem.runtime.api.ApiOperation
+import dev.cem.runtime.api.ApiResult
+import dev.cem.runtime.api.ApiRoute
+import dev.cem.runtime.install.InstallException
+import dev.cem.runtime.install.InstallFailure
 import dev.cem.runtime.install.InstallationStore
 import dev.cem.runtime.install.InstalledExtension
 import dev.cem.runtime.manifest.ContentScriptMatcher
 import dev.cem.runtime.manifest.ExtensionManifest
 import dev.cem.runtime.manifest.RunAt
+import dev.cem.runtime.permissions.PermissionManager
+import dev.cem.runtime.resource.ResourceManager
+import dev.cem.runtime.resource.resourceSnapshot
 import dev.cem.runtime.storage.LocalStorage
 import dev.cem.runtime.storage.StoragePartition
 import dev.cem.runtime.storage.StorageQuotaExceededException
@@ -26,7 +35,6 @@ import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Path
 import java.util.UUID
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -52,6 +60,7 @@ internal class RuntimeEndpoint
 /** A trusted adapter assigns one key to each execution context in its session. Not a wire field. */
 internal data class RuntimeContext(
     val session: TransportSessionId,
+    val profile: ProfileKey,
     val frame: FrameKey,
     val document: DocumentKey,
     val instance: UUID,
@@ -91,10 +100,34 @@ internal class ExtensionRuntime(
 ) : AutoCloseable {
     private val timings = verifiedTimings.toSet()
     private val gate = RpcPermissionGate(contexts)
+    private val permissions = PermissionManager()
+    private val dispatcher = ApiDispatcher(
+        listOf(
+            storageRoute("get", 0..1) { partition, args -> ApiResult.Value(storage.get(partition, args.firstOrNull() ?: JsonNull)) },
+            storageRoute("getKeys", 0..0) { partition, _ ->
+                ApiResult.Value(JsonArray(storage.getKeys(partition).map(::JsonPrimitive)))
+            },
+            storageRoute("getBytesInUse", 0..1) { partition, args ->
+                ApiResult.Value(JsonPrimitive(storage.getBytesInUse(partition, args.firstOrNull() ?: JsonNull)))
+            },
+            storageRoute("set", 1..1) { partition, args ->
+                val values = args[0] as? JsonObject ?: throw IllegalArgumentException("expected a storage object")
+                ApiResult.StorageChanged(storage.set(partition, values))
+            },
+            storageRoute("remove", 1..1) { partition, args -> ApiResult.StorageChanged(storage.remove(partition, args[0])) },
+            storageRoute("clear", 0..0) { partition, _ -> ApiResult.StorageChanged(storage.clear(partition)) },
+        ),
+        hasGrant = { authority, permission -> permissions.allowsApi(authority.scope, authority.extension.permissions, permission) },
+    )
     private val installed = registry.summarize { it.runtimeRevision() }.associateByTo(linkedMapOf()) { it.identity.extensionId }
     private val documents = linkedMapOf<RuntimeDocument, ActiveDocument>()
     private val endpoints = linkedMapOf<RuntimeEndpoint, ActiveEndpoint>()
     private val boundContexts = hashSetOf<Pair<TransportSessionId, UUID>>()
+    private val resources = ResourceManager(
+        catalog = { _, id -> try { registry.get(id).resourceSnapshot() } catch (_: IOException) { null } },
+        liveExtension = { scope -> endpoints.any { (endpoint, active) -> active.scope == scope && isLive(endpoint) } },
+        liveWebDocument = { false }, // A regular web principal requires an independent trusted adapter.
+    )
     private var closed = false
 
     init {
@@ -112,6 +145,8 @@ internal class ExtensionRuntime(
         check(!closed)
         return replace(registry.installUnpacked(directory, permissions, updateId))
     }
+
+    fun registeredApiMethods(): Set<String> = dispatcher.registeredMethods()
 
     /** Commit precisely the package already previewed by the management owner. */
     @Synchronized
@@ -158,7 +193,14 @@ internal class ExtensionRuntime(
             other.session == observation.session && other.profile == observation.profile && other.frame == observation.frame
         }
         if (sameFrame != null) {
-            if (sameFrame.value.observation.document == observation.document) return sameFrame.key
+            if (sameFrame.value.observation.document == observation.document) {
+                val previous = sameFrame.value.observation
+                if (previous == observation.copy(url = previous.url) &&
+                    previous.url.substringBefore('#') == observation.url.substringBefore('#')
+                ) return sameFrame.key
+                closeDocument(sameFrame.key)
+                return null
+            }
             closeDocument(sameFrame.key)
         }
         if (documents.size >= MAX_DOCUMENTS) return null
@@ -169,7 +211,9 @@ internal class ExtensionRuntime(
 
     /** No catch-up: a missed start/end is never run as part of a later phase. */
     @Synchronized
-    fun phase(document: RuntimeDocument, phase: RunAt): ScheduleResult {
+    fun phase(document: RuntimeDocument, phase: RunAt, maxScriptBytes: Long = MAX_PHASE_SCRIPT_BYTES): ScheduleResult {
+        require(maxScriptBytes in 1..MAX_PHASE_SCRIPT_BYTES)
+        var remaining = maxScriptBytes
         val active = documents[document] ?: return ScheduleResult()
         if (phase.ordinal <= active.latestPhase) return ScheduleResult()
         active.latestPhase = phase.ordinal
@@ -198,6 +242,14 @@ internal class ExtensionRuntime(
             }
             val endpoint = active.endpoints[identity] ?: createEndpoint(active, extension)
             if (endpoint != null && available(endpoint)) {
+                for (path in paths) {
+                    val size = snapshot.resourceSize(path) ?: throw InstallException(InstallFailure.NOT_FOUND, "script resource is missing")
+                    remaining -= size
+                    if (remaining < 0) {
+                        closeDocument(document)
+                        throw InstallException(InstallFailure.LIMIT_EXCEEDED, "script phase exceeds its transfer budget")
+                    }
+                }
                 batches += ScriptBatch(endpoint, paths.map { ScriptSource(it, snapshot.readText(it)) })
             }
         }
@@ -207,12 +259,15 @@ internal class ExtensionRuntime(
     @Synchronized
     fun closeDocument(document: RuntimeDocument) {
         val active = documents.remove(document) ?: return
+        val observation = active.observation
+        permissions.revokeDocument(observation.session, observation.profile, observation.frame, observation.document)
         active.endpoints.values.forEach(::dropEndpoint)
     }
 
     @Synchronized
     fun closeSession(session: TransportSessionId) {
         documents.filterValues { it.observation.session == session }.keys.toList().forEach(::closeDocument)
+        permissions.revokeSession(session)
         contexts.revokeSession(session)
     }
 
@@ -222,7 +277,7 @@ internal class ExtensionRuntime(
         val active = endpoints[endpoint] ?: return false
         val binding = active.binding
         if (world != World.ISOLATED || context.session != binding.session ||
-            context.frame != binding.frame || context.document != binding.document
+            context.profile != binding.profile || context.frame != binding.frame || context.document != binding.document
         ) return false
         val previous = active.authority
         if (previous != null) return previous.context == context && isLive(endpoint)
@@ -262,12 +317,23 @@ internal class ExtensionRuntime(
     }
 
     @Synchronized
+    fun loadExtensionResource(endpoint: RuntimeEndpoint, context: RuntimeContext, world: World, url: String): ResourceManager.Result {
+        val active = endpoints[endpoint] ?: return ResourceManager.Result.Denied
+        val authority = active.authority?.takeIf { it.context == context } ?: return ResourceManager.Result.Denied
+        return gate.withAuthorized(authority.lease.ingress(world), { ResourceManager.Result.Denied }) { binding ->
+            if (binding.installation != active.extension.identity) ResourceManager.Result.Denied
+            else resources.load(ResourceManager.Requester.Extension(active.scope), url)
+        }
+    }
+
+    @Synchronized
     override fun close() {
         if (closed) return
         closed = true
         documents.clear()
         endpoints.clear()
         boundContexts.clear()
+        permissions.clear()
         contexts.close()
     }
 
@@ -277,13 +343,19 @@ internal class ExtensionRuntime(
             return extension
         }
         installed[extension.id] = extension.runtimeRevision()
-        previous?.let { revoke(it.identity) }
+        previous?.let {
+            permissions.revokeInstallation(it.permissions.installation)
+            revoke(it.identity)
+        }
         if (extension.enabled) check(contexts.registerInstallation(extension.identity))
         return extension
     }
 
     // Retain parsed metadata only. A 64-entry registry must not retain 64 decompressed packages.
-    private fun InstalledExtension.runtimeRevision() = Revision(identity, generation, enabled, manifest, manifestJson, grantedPermissions)
+    private fun InstalledExtension.runtimeRevision(): Revision {
+        val permissions = PermissionManager.Snapshot(InstallationRef(identity, generation), manifest.permissions, grantedPermissions)
+        return Revision(identity, generation, enabled, manifest, manifestJson, permissions)
+    }
 
     private data class Revision(
         val identity: ExtensionInstallation,
@@ -291,7 +363,7 @@ internal class ExtensionRuntime(
         val enabled: Boolean,
         val manifest: ExtensionManifest,
         val manifestJson: JsonObject,
-        val grantedPermissions: Set<String>,
+        val permissions: PermissionManager.Snapshot,
     )
 
     private fun revoke(identity: ExtensionInstallation) {
@@ -315,43 +387,37 @@ internal class ExtensionRuntime(
     private fun createEndpoint(document: ActiveDocument, extension: Revision): RuntimeEndpoint? {
         if (endpoints.size >= HostContextTable.DEFAULT_MAX_ACTIVE_LEASES) return null
         val observation = document.observation
-        val binding = LeaseBinding(observation.session, observation.frame, observation.document, observation.profile, extension.identity)
+        val scope = ExecutionScope(observation.session, observation.profile, observation.frame, observation.document, extension.permissions.installation)
+        val binding = LeaseBinding(scope.session, scope.frame, scope.document, scope.profile, scope.installation.installation)
         return RuntimeEndpoint().also { endpoint ->
             document.endpoints[extension.identity] = endpoint
             endpoints[endpoint] = ActiveEndpoint(
-                binding, extension, StoragePartition(observation.stableProfileId, extension.identity.extensionId),
+                binding, scope, extension, StoragePartition(observation.stableProfileId, extension.identity.extensionId),
             )
         }
     }
 
-    private fun handle(active: ActiveEndpoint, wire: String): ApiReply {
-        if (wire.length > MAX_RPC_CHARS) return failure("LIMIT_EXCEEDED")
-        if (RpcJsonPreScan.scan(wire, MAX_RPC_DEPTH) != RpcJsonPreScanResult.Ok) return failure("MALFORMED_REQUEST")
-        val request = try { Json.parseToJsonElement(wire) as? JsonObject } catch (_: IllegalArgumentException) { null }
-            ?: return failure("MALFORMED_REQUEST")
-        if (request.keys != REQUEST_KEYS) return failure("MALFORMED_REQUEST")
-        val method = (request["method"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-            ?: return failure("MALFORMED_REQUEST")
-        val args = request["args"] as? JsonArray ?: return failure("MALFORMED_REQUEST")
-        if (method !in STORAGE_METHODS) return failure("METHOD_NOT_ALLOWED")
-        if (!active.storageAllowed) return failure("PERMISSION_DENIED")
-        val partition = active.partition
-        return try {
-            when (method) {
-                "storage.local.get" -> if (args.size <= 1) success(storage.get(partition, args.firstOrNull() ?: JsonNull)) else badArguments()
-                "storage.local.getBytesInUse" -> if (args.size <= 1) success(JsonPrimitive(storage.getBytesInUse(partition, args.firstOrNull() ?: JsonNull))) else badArguments()
-                "storage.local.set" -> (args.singleOrNull() as? JsonObject)?.let { changes(active, storage.set(partition, it)) } ?: badArguments()
-                "storage.local.remove" -> args.singleOrNull()?.let { changes(active, storage.remove(partition, it)) } ?: badArguments()
-                "storage.local.clear" -> if (args.isEmpty()) changes(active, storage.clear(partition)) else badArguments()
-                else -> failure("METHOD_NOT_ALLOWED")
+    private fun storageRoute(
+        method: String,
+        arguments: IntRange,
+        handler: (StoragePartition, JsonArray) -> ApiResult,
+    ): ApiRoute<ActiveEndpoint> = ApiRoute("storage.local.$method", "storage", arguments, ApiOperation { authority, args ->
+        handler(authority.partition, args)
+    })
+
+    private fun handle(active: ActiveEndpoint, wire: String): ApiReply = try {
+        dispatcher.dispatch(active, wire, { failure(it) }) { authority, operation, args ->
+            when (val result = operation.invoke(authority, args)) {
+                is ApiResult.Value -> success(result.value)
+                is ApiResult.StorageChanged -> changes(authority, result.changes)
             }
-        } catch (_: IllegalArgumentException) {
-            badArguments()
-        } catch (_: StorageQuotaExceededException) {
-            failure("QUOTA_EXCEEDED")
-        } catch (_: IOException) {
-            failure("STORAGE_ERROR")
         }
+    } catch (_: IllegalArgumentException) {
+        failure("INVALID_ARGUMENTS")
+    } catch (_: StorageQuotaExceededException) {
+        failure("QUOTA_EXCEEDED")
+    } catch (_: IOException) {
+        failure("STORAGE_ERROR")
     }
 
     private fun changes(source: ActiveEndpoint, changes: JsonObject): ApiReply {
@@ -372,19 +438,20 @@ internal class ExtensionRuntime(
 
     private data class Authority(val context: RuntimeContext, val lease: LeaseHandle)
 
-    private class ActiveEndpoint(val binding: LeaseBinding, val extension: Revision, val partition: StoragePartition) {
+    private inner class ActiveEndpoint(
+        val binding: LeaseBinding,
+        val scope: ExecutionScope,
+        val extension: Revision,
+        val partition: StoragePartition,
+    ) {
         var authority: Authority? = null
-        val storageAllowed: Boolean get() = "storage" in extension.grantedPermissions
+        val storageAllowed: Boolean get() = permissions.allowsApi(scope, extension.permissions, "storage")
     }
 
     private companion object {
         const val MAX_DOCUMENTS = 1024
+        const val MAX_PHASE_SCRIPT_BYTES = 256L * 1024
         const val MAX_URL_CHARS = 8192
-        const val MAX_RPC_CHARS = 65_536
-        const val MAX_RPC_DEPTH = 32
-        val REQUEST_KEYS = setOf("method", "args")
-        val STORAGE_METHODS = setOf("storage.local.get", "storage.local.getBytesInUse", "storage.local.set", "storage.local.remove", "storage.local.clear")
-        fun badArguments() = failure("INVALID_ARGUMENTS")
         fun failure(code: String) = ApiReply(buildJsonObject { put("error", code) })
         fun success(value: JsonElement = JsonNull) = ApiReply(buildJsonObject { put("value", value) })
         fun LeaseHandle.ingress(world: World) = HostIngress(

@@ -1,8 +1,8 @@
 package dev.cem.runtime.manifest
 
-import dev.cem.bridge.rpc.RpcJsonPreScan
-import dev.cem.bridge.rpc.RpcJsonPreScanResult
-import dev.cem.bridge.rpc.RpcRejectReason
+import dev.cem.contract.JsonScanError
+import dev.cem.contract.JsonScanResult
+import dev.cem.contract.StrictJsonPreScan
 import java.security.GeneralSecurityException
 import java.security.KeyFactory
 import java.security.spec.X509EncodedKeySpec
@@ -111,15 +111,15 @@ object ManifestParser {
             )
         }
 
-        when (val scan = RpcJsonPreScan.scan(text, limits.maxJsonDepth)) {
-            RpcJsonPreScanResult.Ok -> Unit
-            is RpcJsonPreScanResult.Failed -> {
-                val code = when (scan.reason) {
-                    RpcRejectReason.DUPLICATE_FIELD -> ManifestIssueCode.DUPLICATE_KEY
-                    RpcRejectReason.NESTING_TOO_DEEP -> ManifestIssueCode.LIMIT_EXCEEDED
-                    else -> ManifestIssueCode.INVALID_JSON
+        when (val scan = StrictJsonPreScan.scan(text, limits.maxJsonDepth)) {
+            JsonScanResult.Ok -> Unit
+            is JsonScanResult.Failed -> {
+                val code = when (scan.error) {
+                    JsonScanError.DUPLICATE_KEY -> ManifestIssueCode.DUPLICATE_KEY
+                    JsonScanError.NESTING_TOO_DEEP -> ManifestIssueCode.LIMIT_EXCEEDED
+                    JsonScanError.MALFORMED -> ManifestIssueCode.INVALID_JSON
                 }
-                return rejected("$", code, "manifest JSON rejected: ${scan.reason}")
+                return rejected("$", code, "manifest JSON rejected: ${scan.error}")
             }
         }
         val root = try {
@@ -162,6 +162,27 @@ object ManifestParser {
     ): ExtensionManifest = when (val result = parse(text, limits)) {
         is ManifestParseResult.Accepted -> result.manifest
         is ManifestParseResult.Rejected -> throw ManifestValidationException(result.issues)
+    }
+
+    /**
+     * Installation compatibility entry point.
+     *
+     * [parse] stays the legacy strict execution view: it rejects every declaration
+     * outside the currently schedulable subset. This entry point instead accepts a
+     * structurally valid MV3 manifest, retains common declarations, and exposes only
+     * the subset that is proven executable through [InstallableManifest.runtimeManifest].
+     */
+    fun parseForInstallation(
+        text: String,
+        limits: ManifestLimits = ManifestLimits.DEFAULT,
+    ): InstallManifestParseResult = InstallManifestParser.parse(text, limits)
+
+    fun parseForInstallationOrThrow(
+        text: String,
+        limits: ManifestLimits = ManifestLimits.DEFAULT,
+    ): InstallableManifest = when (val result = parseForInstallation(text, limits)) {
+        is InstallManifestParseResult.Accepted -> result.manifest
+        is InstallManifestParseResult.Rejected -> throw ManifestValidationException(result.issues)
     }
 
     private class Validation(private val limits: ManifestLimits) {

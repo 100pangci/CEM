@@ -100,7 +100,14 @@ android {
         }
     }
 
-    testOptions.unitTests.all { it.systemProperty("cem.repoRoot", rootProject.projectDir.absolutePath) }
+    testOptions.unitTests.all { test ->
+        test.systemProperty("cem.repoRoot", rootProject.projectDir.absolutePath)
+        if (test.name == "testDebugUnitTest") {
+            val report = layout.buildDirectory.file("reports/cem/compatibility.json")
+            test.outputs.file(report)
+            test.systemProperty("cem.compatibilityReport", report.get().asFile.absolutePath)
+        }
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

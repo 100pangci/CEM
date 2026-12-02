@@ -69,5 +69,491 @@
     "The two C++ files and LICENSE are copied byte-for-byte from the pinned tag.",
     "The local compatibility headers and SHA-1/SHA-256 adapter replace Chromium base/crypto dependencies; they are not Chromium code and are not part of any browser ABI.",
     "This slice only derives and validates extension IDs. It does not install, verify CRX signatures, execute extensions, or link to libchrome.so."
-  ]
+  ],
+  "api_schema": {
+    "schema_version": 1,
+    "tool": "tools/generate_schema_inventory.py",
+    "tool_version": "1",
+    "revision": "52bdd21723d5db0c9ab11716d38feac74828cf84",
+    "tag": "158.0.8127.42",
+    "repository": "https://chromium.googlesource.com/chromium/src",
+    "commit_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84",
+    "license": {
+      "spdx": "BSD-3-Clause",
+      "path": "native/third_party/chromium/LICENSE",
+      "sha256": "368cca1106be99d39ecd32a38d8305585d802a475effb66380b91ffc9bcf709b",
+      "bytes": 1536
+    },
+    "files": [
+      {
+        "upstream_path": "extensions/common/api/runtime.json",
+        "local_path": "native/third_party/chromium/extensions/common/api/runtime.json",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/extensions/common/api/runtime.json?format=TEXT",
+        "sha256": "6bfba30f02752e393edb03cfef7f2c850a4e77841dc8725450c9610b5b463347",
+        "bytes": 46924,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "schema-json",
+        "namespace": "runtime"
+      },
+      {
+        "upstream_path": "extensions/common/api/storage.json",
+        "local_path": "native/third_party/chromium/extensions/common/api/storage.json",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/extensions/common/api/storage.json?format=TEXT",
+        "sha256": "54a24ce3f49d14121b8df9aaac18ad72ce3d88dd5ff8b748c483577a706c3a9e",
+        "bytes": 13760,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "schema-json",
+        "namespace": "storage"
+      },
+      {
+        "upstream_path": "extensions/common/api/permissions.json",
+        "local_path": "native/third_party/chromium/extensions/common/api/permissions.json",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/extensions/common/api/permissions.json?format=TEXT",
+        "sha256": "56266a7c00ea2d65264971f71188bb105744b8182ba31883572bb20cc1acd697",
+        "bytes": 8390,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "schema-json",
+        "namespace": "permissions"
+      },
+      {
+        "upstream_path": "extensions/common/api/i18n.json",
+        "local_path": "native/third_party/chromium/extensions/common/api/i18n.json",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/extensions/common/api/i18n.json?format=TEXT",
+        "sha256": "eb56cdf3ee3d264bbb00feae4b78f1b3e632cfaee80ca005acc8012a2049379e",
+        "bytes": 5307,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "schema-json",
+        "namespace": "i18n"
+      },
+      {
+        "upstream_path": "extensions/common/api/management.json",
+        "local_path": "native/third_party/chromium/extensions/common/api/management.json",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/extensions/common/api/management.json?format=TEXT",
+        "sha256": "fd25144ed2050443643497099e65b3b978f415dd09d89c4e78119e59801b7c2d",
+        "bytes": 16639,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "schema-json",
+        "namespace": "management"
+      },
+      {
+        "upstream_path": "extensions/common/api/web_request.json",
+        "local_path": "native/third_party/chromium/extensions/common/api/web_request.json",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/extensions/common/api/web_request.json?format=TEXT",
+        "sha256": "329b698fbfb894853f1ecd7120ffd3b845d9f1d0fdb82aeef05affcf78d6c12d",
+        "bytes": 50082,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "schema-json",
+        "namespace": "webRequest"
+      },
+      {
+        "upstream_path": "extensions/common/api/cookies.json",
+        "local_path": "native/third_party/chromium/extensions/common/api/cookies.json",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/extensions/common/api/cookies.json?format=TEXT",
+        "sha256": "55af34867fdeb62e97edf8d28c83acaec076f131ecd44713c54fc65be10ca768",
+        "bytes": 15682,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "schema-json",
+        "namespace": "cookies"
+      },
+      {
+        "upstream_path": "extensions/common/api/scripting.webidl",
+        "local_path": "native/third_party/chromium/extensions/common/api/scripting.webidl",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/extensions/common/api/scripting.webidl?format=TEXT",
+        "sha256": "066b2f352aa71d1816dee6c0ab98a12a7013e6bd117c01b9f8373bc6b8f15b76",
+        "bytes": 10478,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "schema-webidl",
+        "namespace": "scripting"
+      },
+      {
+        "upstream_path": "extensions/common/api/alarms.webidl",
+        "local_path": "native/third_party/chromium/extensions/common/api/alarms.webidl",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/extensions/common/api/alarms.webidl?format=TEXT",
+        "sha256": "d3ceb0f00b78663ed503da2c25774b3ac2a82c7857190b60969def5d96a79d9d",
+        "bytes": 4508,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "schema-webidl",
+        "namespace": "alarms"
+      },
+      {
+        "upstream_path": "extensions/common/api/user_scripts.webidl",
+        "local_path": "native/third_party/chromium/extensions/common/api/user_scripts.webidl",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/extensions/common/api/user_scripts.webidl?format=TEXT",
+        "sha256": "44e4717d50ae5a9bbf88903d89aa087928cfc10812ce9009237df4f4f5d1a6bc",
+        "bytes": 9524,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "schema-webidl",
+        "namespace": "userScripts"
+      },
+      {
+        "upstream_path": "extensions/common/api/declarative_net_request.webidl",
+        "local_path": "native/third_party/chromium/extensions/common/api/declarative_net_request.webidl",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/extensions/common/api/declarative_net_request.webidl?format=TEXT",
+        "sha256": "849ceb960e2957a59198fe368027b8746b1a82d994546d0514ea318f998d4286",
+        "bytes": 37210,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "schema-webidl",
+        "namespace": "declarativeNetRequest"
+      },
+      {
+        "upstream_path": "extensions/common/api/extension_types.json",
+        "local_path": "native/third_party/chromium/extensions/common/api/extension_types.json",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/extensions/common/api/extension_types.json?format=TEXT",
+        "sha256": "ab82c757dde2e8539141f117edce8fe8d2141a1b1b4ffdbcb55c7e80cddb9671",
+        "bytes": 9719,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "schema-json",
+        "namespace": "extensionTypes"
+      },
+      {
+        "upstream_path": "extensions/common/api/events.json",
+        "local_path": "native/third_party/chromium/extensions/common/api/events.json",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/extensions/common/api/events.json?format=TEXT",
+        "sha256": "ed719a83acd3042bdb62190fe6a9ea02364f6b848e747231e9b7eaa75b44f9f6",
+        "bytes": 14353,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "schema-json",
+        "namespace": "events"
+      },
+      {
+        "upstream_path": "chrome/common/extensions/api/tabs.json",
+        "local_path": "native/third_party/chromium/chrome/common/extensions/api/tabs.json",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/chrome/common/extensions/api/tabs.json?format=TEXT",
+        "sha256": "5380b79db1c0078e99ca5f97f55bde46d357e07d76d3afcf886020c69a8c4b23",
+        "bytes": 61413,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "schema-json",
+        "namespace": "tabs"
+      },
+      {
+        "upstream_path": "chrome/common/extensions/api/action.json",
+        "local_path": "native/third_party/chromium/chrome/common/extensions/api/action.json",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/chrome/common/extensions/api/action.json?format=TEXT",
+        "sha256": "b7ae92c0449c015f3990939b2aff7be545523a8bd9ccc40ede378e8e5cca90b7",
+        "bytes": 15102,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "schema-json",
+        "namespace": "action"
+      },
+      {
+        "upstream_path": "chrome/common/extensions/api/context_menus.json",
+        "local_path": "native/third_party/chromium/chrome/common/extensions/api/context_menus.json",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/chrome/common/extensions/api/context_menus.json?format=TEXT",
+        "sha256": "8ce169f56f255ed41cb51ae821e113434183da3b866b46ef6c33aeb3e2f0ae48",
+        "bytes": 14622,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "schema-json",
+        "namespace": "contextMenus"
+      },
+      {
+        "upstream_path": "chrome/common/extensions/api/commands.json",
+        "local_path": "native/third_party/chromium/chrome/common/extensions/api/commands.json",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/chrome/common/extensions/api/commands.json?format=TEXT",
+        "sha256": "8c1cc11b75b8c4ee922a3a6d71ebabeeb17b7ec24cbe5b822ce68fd3521d907b",
+        "bytes": 2249,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "schema-json",
+        "namespace": "commands"
+      },
+      {
+        "upstream_path": "chrome/common/extensions/api/web_navigation.json",
+        "local_path": "native/third_party/chromium/chrome/common/extensions/api/web_navigation.json",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/chrome/common/extensions/api/web_navigation.json?format=TEXT",
+        "sha256": "fc55f4b97176d7c45e0dfcd59bb67753eecc37d664eb0d1aefe3045d31c1727b",
+        "bytes": 24234,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "schema-json",
+        "namespace": "webNavigation"
+      },
+      {
+        "upstream_path": "chrome/common/extensions/api/extension.json",
+        "local_path": "native/third_party/chromium/chrome/common/extensions/api/extension.json",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/chrome/common/extensions/api/extension.json?format=TEXT",
+        "sha256": "89de731501c370420c3d9964dd5d0876e0ecb09383ffa4ed5dc1cb19ce987294",
+        "bytes": 9448,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "schema-json",
+        "namespace": "extension"
+      },
+      {
+        "upstream_path": "chrome/common/extensions/api/downloads.webidl",
+        "local_path": "native/third_party/chromium/chrome/common/extensions/api/downloads.webidl",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/chrome/common/extensions/api/downloads.webidl?format=TEXT",
+        "sha256": "d62d30d1ab4407bdea1d1c600d076313183fe3aa82bf3641d4e5a426018cbb13",
+        "bytes": 25750,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "schema-webidl",
+        "namespace": "downloads"
+      },
+      {
+        "upstream_path": "chrome/common/extensions/api/notifications.webidl",
+        "local_path": "native/third_party/chromium/chrome/common/extensions/api/notifications.webidl",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/chrome/common/extensions/api/notifications.webidl?format=TEXT",
+        "sha256": "fd6665813b27959ada75e68c6691fd1ca8c47b025d574f48a1f09eb8608aeced",
+        "bytes": 9210,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "schema-webidl",
+        "namespace": "notifications"
+      },
+      {
+        "upstream_path": "extensions/common/api/_api_features.json",
+        "local_path": "native/third_party/chromium/extensions/common/api/_api_features.json",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/extensions/common/api/_api_features.json?format=TEXT",
+        "sha256": "8976a2a9db2bf2e6a6ba1135a63728fee716b637a853e8f3e51ad43b48ff0de7",
+        "bytes": 34108,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "feature-api"
+      },
+      {
+        "upstream_path": "extensions/common/api/_api_features.override.json",
+        "local_path": "native/third_party/chromium/extensions/common/api/_api_features.override.json",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/extensions/common/api/_api_features.override.json?format=TEXT",
+        "sha256": "d16cb4b617a23a186216cb24dd8ad0aabc6fd62c67e7fb169d5aefd0cd07a427",
+        "bytes": 571,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "feature-api",
+        "override": true
+      },
+      {
+        "upstream_path": "extensions/common/api/_permission_features.json",
+        "local_path": "native/third_party/chromium/extensions/common/api/_permission_features.json",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/extensions/common/api/_permission_features.json?format=TEXT",
+        "sha256": "cade5ef117f833c49446e2005d29ea4428c725b1a7a7aa6d3af1e2f3889d54eb",
+        "bytes": 35937,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "feature-permission"
+      },
+      {
+        "upstream_path": "extensions/common/api/_permission_features.override.json",
+        "local_path": "native/third_party/chromium/extensions/common/api/_permission_features.override.json",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/extensions/common/api/_permission_features.override.json?format=TEXT",
+        "sha256": "09c45add6f653cfd086d9cfa114ba196b8f0444aec3dc411284f41c6563eb39d",
+        "bytes": 578,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "feature-permission",
+        "override": true
+      },
+      {
+        "upstream_path": "extensions/common/api/_manifest_features.json",
+        "local_path": "native/third_party/chromium/extensions/common/api/_manifest_features.json",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/extensions/common/api/_manifest_features.json?format=TEXT",
+        "sha256": "adc472cc46c4dc5daf4d865c933b0f22765c3aaf86089eb0901cc8cf53e7d689",
+        "bytes": 20689,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "feature-manifest"
+      },
+      {
+        "upstream_path": "extensions/common/api/_manifest_features.override.json",
+        "local_path": "native/third_party/chromium/extensions/common/api/_manifest_features.override.json",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/extensions/common/api/_manifest_features.override.json?format=TEXT",
+        "sha256": "6daa867304d55e98b0224b3ae7837ecbe058c6bbc32a1f4839646ebe9aa80293",
+        "bytes": 576,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "feature-manifest",
+        "override": true
+      },
+      {
+        "upstream_path": "extensions/common/api/_behavior_features.json",
+        "local_path": "native/third_party/chromium/extensions/common/api/_behavior_features.json",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/extensions/common/api/_behavior_features.json?format=TEXT",
+        "sha256": "4b2e8c3a5eaa954f084ca153f9c830c33a6594982deb772117e01260cad6d081",
+        "bytes": 12254,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "feature-behavior"
+      },
+      {
+        "upstream_path": "chrome/common/extensions/api/_api_features.json",
+        "local_path": "native/third_party/chromium/chrome/common/extensions/api/_api_features.json",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/chrome/common/extensions/api/_api_features.json?format=TEXT",
+        "sha256": "1a2ca95a77340b18fe38c5a91bae918b3bcc2ba1ea2929ffe0edd78c9bec6fc3",
+        "bytes": 29953,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "feature-api"
+      },
+      {
+        "upstream_path": "chrome/common/extensions/api/_api_features.override.json",
+        "local_path": "native/third_party/chromium/chrome/common/extensions/api/_api_features.override.json",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/chrome/common/extensions/api/_api_features.override.json?format=TEXT",
+        "sha256": "d9b6ca011bffb30b3e6e22c9e0cbc2a7da55907f6102a0e4bb7bc3780830a214",
+        "bytes": 1512,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "feature-api",
+        "override": true
+      },
+      {
+        "upstream_path": "chrome/common/extensions/api/_permission_features.json",
+        "local_path": "native/third_party/chromium/chrome/common/extensions/api/_permission_features.json",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/chrome/common/extensions/api/_permission_features.json?format=TEXT",
+        "sha256": "e71c4be61cea5ec00d64d01569593c7ea4ddb9221dee85d91da29a47e3a94617",
+        "bytes": 40865,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "feature-permission"
+      },
+      {
+        "upstream_path": "chrome/common/extensions/api/_permission_features.override.json",
+        "local_path": "native/third_party/chromium/chrome/common/extensions/api/_permission_features.override.json",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/chrome/common/extensions/api/_permission_features.override.json?format=TEXT",
+        "sha256": "09c45add6f653cfd086d9cfa114ba196b8f0444aec3dc411284f41c6563eb39d",
+        "bytes": 578,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "feature-permission",
+        "override": true
+      },
+      {
+        "upstream_path": "chrome/common/extensions/api/_manifest_features.json",
+        "local_path": "native/third_party/chromium/chrome/common/extensions/api/_manifest_features.json",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/chrome/common/extensions/api/_manifest_features.json?format=TEXT",
+        "sha256": "e892758323ceb84162d0f116b692a55a583bdbd7cba7db82088aa5d8b47cfc84",
+        "bytes": 1600,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "feature-manifest"
+      },
+      {
+        "upstream_path": "chrome/common/extensions/api/_manifest_features.override.json",
+        "local_path": "native/third_party/chromium/chrome/common/extensions/api/_manifest_features.override.json",
+        "source_url": "https://chromium.googlesource.com/chromium/src/+/52bdd21723d5db0c9ab11716d38feac74828cf84/chrome/common/extensions/api/_manifest_features.override.json?format=TEXT",
+        "sha256": "6daa867304d55e98b0224b3ae7837ecbe058c6bbc32a1f4839646ebe9aa80293",
+        "bytes": 576,
+        "modified": false,
+        "license": {
+          "spdx": "BSD-3-Clause",
+          "path": "native/third_party/chromium/LICENSE"
+        },
+        "kind": "feature-manifest",
+        "override": true
+      }
+    ]
+  }
 }

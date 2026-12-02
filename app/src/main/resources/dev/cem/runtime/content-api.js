@@ -89,6 +89,7 @@
     chrome.storage = Object.freeze({
       local: Object.freeze({
         get: storageCall('storage.local.get', 0, 1),
+        getKeys: storageCall('storage.local.getKeys', 0, 0),
         set: storageCall('storage.local.set', 1, 1, true),
         remove: storageCall('storage.local.remove', 1, 1, true),
         clear: storageCall('storage.local.clear', 0, 0, true),
