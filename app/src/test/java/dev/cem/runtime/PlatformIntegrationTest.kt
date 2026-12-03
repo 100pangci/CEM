@@ -2,10 +2,12 @@ package dev.cem.runtime
 
 import dev.cem.contract.DocumentKey
 import dev.cem.contract.FrameKey
+import dev.cem.contract.InstallationRef
 import dev.cem.contract.ProfileKey
 import dev.cem.contract.TransportSessionId
 import dev.cem.contract.World
 import dev.cem.runtime.install.InstallationStore
+import dev.cem.runtime.api.ApiErrors
 import dev.cem.runtime.install.InstalledExtension
 import dev.cem.runtime.manifest.RunAt
 import dev.cem.runtime.platform.UnavailableWorkerBackend
@@ -26,6 +28,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
@@ -258,6 +261,52 @@ class PlatformIntegrationTest {
     }
 
     @Test
+    fun formalDispatcherUsesSharedServicesAndContextBoundStorageAccess() {
+        val runtime = newRuntime()
+        try {
+            val extension = install(runtime, grants = setOf("storage", "alarms"))
+            val session = TransportSessionId("trusted-runtime-session")
+            val profile = ProfileKey("trusted-runtime-profile")
+            val frame = FrameKey("trusted-runtime-frame")
+            val document = DocumentKey("trusted-runtime-document")
+            val context = RuntimeContext(session, profile, frame, document, UUID.randomUUID())
+            val trusted = checkNotNull(runtime.openTrustedContext(
+                InstallationRef(extension.identity, extension.generation), context, UUID.randomUUID(),
+            ))
+
+            fun dispatch(method: String, args: String = "[]") = runtime.dispatch(
+                trusted.endpoint, context, World.ISOLATED, """{"method":"$method","args":$args}""",
+            ).wire
+
+            assertEquals(extension.manifestJson, dispatch("runtime.getManifest")["value"])
+            assertTrue("storage.session.get" in runtime.metadata(trusted.endpoint)!!.registeredMethods)
+            assertTrue("alarms.create" in runtime.metadata(trusted.endpoint)!!.registeredMethods)
+            assertTrue("i18n.getMessage" in runtime.metadata(trusted.endpoint)!!.registeredMethods)
+            assertTrue(runtime.metadata(trusted.endpoint)!!.apiSurface.toString().contains("i18n.getMessage"))
+            assertNotNull(runtime.metadata(trusted.endpoint)!!.i18nSnapshot)
+
+            dispatch("storage.session.set", """[{"ready":true}]""")
+            assertEquals(
+                JsonPrimitive(true),
+                dispatch("storage.session.get", """["ready"]""")["value"]!!.jsonObject["ready"],
+            )
+            dispatch("alarms.create", """["one-shot",{"delayInMinutes":0.5,"persistAcrossSessions":false}]""")
+            assertEquals("one-shot", dispatch("alarms.get", """["one-shot"]""")["value"]!!.jsonObject["name"]!!.jsonPrimitive.content)
+
+            val (contentEndpoint, contentContext) = bind(runtime, frame = "content-storage-frame", document = "content-storage-document")
+            val contentReply = runtime.dispatch(
+                contentEndpoint, contentContext, World.ISOLATED,
+                """{"method":"storage.session.get","args":["ready"]}""",
+            ).wire
+            assertEquals("PERMISSION_DENIED", contentReply["error"]!!.jsonPrimitive.content)
+            runtime.closeTrustedContext(trusted)
+            assertNull(runtime.metadata(trusted.endpoint))
+        } finally {
+            runtime.close()
+        }
+    }
+
+    @Test
     fun eventRoutingRequiresLiveEndpointsAndTheApiPermission() {
         val runtime = newRuntime()
         try {
@@ -305,12 +354,14 @@ class PlatformIntegrationTest {
         version: String = "1",
         updateId: String? = null,
     ): InstalledExtension {
+        val requestedPermissions = grants + "storage"
+        val permissionJson = requestedPermissions.sorted().joinToString(prefix = "[", postfix = "]") { JsonPrimitive(it).toString() }
         val manifest = """
             {
               "manifest_version": 3,
               "name": "platform integration",
               "version": "$version",
-              "permissions": ["storage"],
+              "permissions": $permissionJson,
               "background": {"service_worker": "worker.js"},
               "action": {"default_popup": "popup.html"},
               "options_ui": {"page": "options.html"},

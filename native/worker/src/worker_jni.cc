@@ -126,7 +126,8 @@ jstring NewStringUtf8(JNIEnv* env, const std::string& value) {
                         static_cast<jsize>(utf16.size()));
 }
 
-class JniSink final : public cem::worker::EventSink {
+class JniSink final : public cem::worker::EventSink,
+                      public cem::worker::ModuleResolver {
  public:
   static std::shared_ptr<JniSink> Create(JNIEnv* env,
                                          jobject callback,
@@ -149,12 +150,15 @@ class JniSink final : public cem::worker::EventSink {
         callback_class, "onEventSettled", "(JILjava/lang/String;)V");
     const jmethodID on_exited =
         env->GetMethodID(callback_class, "onExited", "(Ljava/lang/String;)V");
+    const jmethodID resolve_module =
+        env->GetMethodID(callback_class, "resolveModule", "(Ljava/lang/String;)[B");
     env->DeleteLocalRef(callback_class);
     if (env->ExceptionCheck() != JNI_FALSE) {
       env->ExceptionClear();
     }
     if (on_started == nullptr || on_start_failed == nullptr ||
-        on_event_settled == nullptr || on_exited == nullptr) {
+        on_event_settled == nullptr || on_exited == nullptr ||
+        resolve_module == nullptr) {
       if (error != nullptr) *error = "callback methods unavailable";
       return nullptr;
     }
@@ -169,6 +173,7 @@ class JniSink final : public cem::worker::EventSink {
     sink->on_start_failed_ = on_start_failed;
     sink->on_event_settled_ = on_event_settled;
     sink->on_exited_ = on_exited;
+    sink->resolve_module_ = resolve_module;
     if (error != nullptr) error->clear();
     return sink;
   }
@@ -223,6 +228,9 @@ class JniSink final : public cem::worker::EventSink {
     ClearException(scoped.env());
   }
 
+  bool ResolveModule(const std::string& canonical_path,
+                     std::string* source) override;
+
  private:
   JniSink() = default;
 
@@ -235,6 +243,7 @@ class JniSink final : public cem::worker::EventSink {
   jmethodID on_start_failed_ = nullptr;
   jmethodID on_event_settled_ = nullptr;
   jmethodID on_exited_ = nullptr;
+  jmethodID resolve_module_ = nullptr;
 };
 
 struct NativeHandle {
@@ -264,6 +273,40 @@ bool CopyBytes(JNIEnv* env,
   return true;
 }
 
+bool JniSink::ResolveModule(const std::string& canonical_path,
+                            std::string* source) {
+  if (source == nullptr || canonical_path.empty() ||
+      canonical_path.size() > kMaxSourceNameBytes) {
+    return false;
+  }
+  for (const unsigned char byte : canonical_path) {
+    if (byte < 0x21 || byte > 0x7E) return false;
+  }
+
+  ScopedEnv scoped;
+  JNIEnv* env = scoped.env();
+  if (env == nullptr) return false;
+  jstring path = NewStringUtf8(env, canonical_path);
+  if (path == nullptr) {
+    ClearException(env);
+    return false;
+  }
+  auto bytes = static_cast<jbyteArray>(
+      env->CallObjectMethod(callback_, resolve_module_, path));
+  env->DeleteLocalRef(path);
+  if (env->ExceptionCheck() != JNI_FALSE) {
+    env->ExceptionClear();
+    if (bytes != nullptr) env->DeleteLocalRef(bytes);
+    return false;
+  }
+  if (bytes == nullptr) return false;
+
+  const bool copied = CopyBytes(env, bytes, kMaxSourceBytes, source);
+  env->DeleteLocalRef(bytes);
+  ClearException(env);
+  return copied;
+}
+
 }  // namespace
 
 extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {
@@ -277,6 +320,7 @@ Java_dev_cem_runtime_worker_NativeWorkerEngine_nativeCreate(
     jobject /*thiz*/,
     jbyteArray source,
     jbyteArray source_name,
+    jboolean is_module,
     jobject callback) {
   try {
     std::string script;
@@ -287,9 +331,11 @@ Java_dev_cem_runtime_worker_NativeWorkerEngine_nativeCreate(
     std::string error;
     std::shared_ptr<JniSink> sink = JniSink::Create(env, callback, &error);
     if (sink == nullptr) return 0;
+    std::shared_ptr<cem::worker::ModuleResolver> module_resolver = sink;
     std::shared_ptr<cem::worker::Engine> engine = cem::worker::CreateEngine(
         std::move(script), std::move(name), std::move(sink),
-        cem::worker::Limits(), &error);
+        cem::worker::Limits(), &error, is_module != JNI_FALSE,
+        std::move(module_resolver));
     if (engine == nullptr) return 0;
     auto* handle = new (std::nothrow) NativeHandle();
     if (handle == nullptr) return 0;

@@ -32,6 +32,7 @@ internal data class ChromeBuildObservation(
     val sdkInt: Int,
     val is64Bit: Boolean,
     val splitNames: List<String>,
+    val dexFingerprintSha256: String?,
     val chromeSplitLoadable: Boolean,
 ) {
     val target: ChromeBuildTarget? = signerSha256
@@ -57,6 +58,7 @@ internal data class ChromeBuildObservation(
         sdkInt = sdkInt,
         is64Bit = is64Bit,
         splits = splitNames.distinct().sorted(),
+        dexFingerprintSha256 = dexFingerprintSha256,
         chromeSplitLoadable = chromeSplitLoadable,
     )
 }
@@ -71,6 +73,7 @@ internal data class ChromeBuildFingerprint(
     val sdkInt: Int,
     val is64Bit: Boolean,
     val splits: List<String>,
+    val dexFingerprintSha256: String?,
     val chromeSplitLoadable: Boolean,
 )
 

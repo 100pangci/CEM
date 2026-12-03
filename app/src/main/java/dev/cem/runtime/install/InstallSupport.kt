@@ -17,17 +17,15 @@ import kotlinx.serialization.json.JsonObject
 import dev.cem.runtime.manifest.ExtensionManifest
 import dev.cem.runtime.manifest.InstallContentScript
 import dev.cem.runtime.manifest.InstallManifestParseResult
+import dev.cem.runtime.manifest.InstallManifestParser
 import dev.cem.runtime.manifest.InstallableManifest
 import dev.cem.runtime.manifest.ManifestParseResult
 import dev.cem.runtime.manifest.ManifestParser
 
 /** Shared validation and bounded-I/O helpers for the offline installer. */
 internal object InstallSupport {
-    /**
-     * Permissions the Phase 1 runtime understands. Anything else is rejected at
-     * install time rather than stored as an unimplemented capability.
-     */
-    val SUPPORTED_PERMISSIONS: Set<String> = setOf("storage")
+    /** Grants accepted by the current manifest projection and persisted state format. */
+    val SUPPORTED_PERMISSIONS: Set<String> get() = InstallManifestParser.EXECUTABLE_PERMISSIONS
 
     private val MANIFEST_JSON = Json {
         isLenient = false

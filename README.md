@@ -1,6 +1,6 @@
 # CEM — Android Chrome 扩展兼容性研究
 
-目标是在不替换 Chrome APK、不降低浏览器安全机制的前提下，在原版 Android Chrome 上实现 WebExtensions。**Phase 3.1 开发中：统一扩展平台、可重复的 Chrome 适配与隔离执行后端并行推进。原版 Android Chrome 中运行第三方扩展尚未放行。** 安装或启用扩展不等于在网页中运行。Play Chrome `158.0.8127.107` 的菜单入口与认证 IPC 已在真机验证；扩展执行仍保持关闭。见 [公共架构契约](docs/PHASE3_CONTRACTS.md)、[适配说明](docs/evidence/phase31-adapter.md) 与 [官方扩展样本清单](docs/evidence/phase30-sample-inventory.json)。
+目标是在不替换 Chrome APK、不降低浏览器安全机制的前提下，在原版 Android Chrome 上实现 WebExtensions。**Phase 3.2 开发中：正式 Runtime API 集成、受限 QuickJS 模块 Worker 与 Adaptive Host 缓存身份继续推进；原版 Android Chrome 中运行第三方扩展尚未放行。** 安装或启用扩展不等于在网页中运行。Play Chrome `158.0.8127.107` 的菜单入口与认证 IPC 已在真机验证；扩展执行仍保持关闭。见 [公共架构契约](docs/PHASE3_CONTRACTS.md)、[Phase 3.2 集成记录](docs/evidence/phase32-runtime-integration.md)、[适配说明](docs/evidence/phase31-adapter.md) 与 [官方扩展样本清单](docs/evidence/phase30-sample-inventory.json)。
 
 独立 JVM + Node 测试 Host 使用 Manifest 驱动仓库自带的 MV3 夹具，覆盖本地安装、调度、`runtime.id` / `getManifest()`、`storage.local` 和撤销。测试 Host 不连接 Chrome，且只用于受信任夹具。详见 [Phase 1 证据](docs/evidence/phase1-runtime.md)。
 

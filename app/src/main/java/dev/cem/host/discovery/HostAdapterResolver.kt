@@ -86,6 +86,10 @@ internal class HostAdapterResolver(
     private val reader: ChromeBuildReader,
     private val cache: HostAdapterCache = HostAdapterCache(),
 ) {
+    private companion object {
+        val SHA256_HEX = Regex("[0-9a-f]{64}")
+    }
+
     fun resolve(chromeSplitLoadable: Boolean): HostAdapterResolution {
         val observation = try {
             reader.read()
@@ -96,7 +100,11 @@ internal class HostAdapterResolver(
         } ?: return HostAdapterResolution.unavailable(ResolutionError.NOT_INSTALLED, CacheState.BYPASS)
 
         val keyed = observation.copy(chromeSplitLoadable = chromeSplitLoadable)
-        val cached = cache.resolve(keyed.fingerprint()) { compute(keyed) }
+        val fingerprint = keyed.fingerprint()
+        if (fingerprint.dexFingerprintSha256?.matches(SHA256_HEX) != true) {
+            return compute(keyed).copy(cache = CacheState.BYPASS)
+        }
+        val cached = cache.resolve(fingerprint) { compute(keyed) }
         val effectiveCache = if (cached.hit) CacheState.HIT else CacheState.MISS
         return cached.resolution.copy(cache = effectiveCache)
     }

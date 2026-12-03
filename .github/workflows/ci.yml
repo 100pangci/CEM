@@ -87,6 +87,9 @@ jobs:
           cmake -S native -B native/build/host -DCMAKE_BUILD_TYPE=Release
           cmake --build native/build/host --parallel
           ctest --test-dir native/build/host --output-on-failure
+          cmake -S native/worker -B native/build/worker-host -DCMAKE_BUILD_TYPE=Release
+          cmake --build native/build/worker-host --parallel
+          ctest --test-dir native/build/worker-host --output-on-failure
 
   desktop-syntax:
     runs-on: ubuntu-latest

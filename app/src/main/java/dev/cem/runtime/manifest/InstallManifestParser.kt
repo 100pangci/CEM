@@ -224,11 +224,8 @@ private sealed interface PatternResult {
 private data class ResourcePathFailure(val code: ManifestIssueCode, val message: String)
 
 object InstallManifestParser {
-    /**
-     * API permissions implemented by the current runtime. This deliberately
-     * mirrors the Phase 1 installer capability and does not claim future support.
-     */
-    val EXECUTABLE_PERMISSIONS: Set<String> = setOf("storage")
+    /** Local Runtime API grants; browser-backed permissions remain unavailable. */
+    val EXECUTABLE_PERMISSIONS: Set<String> = setOf("storage", "alarms")
 
     private val json = Json {
         isLenient = false

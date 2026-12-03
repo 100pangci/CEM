@@ -8,7 +8,11 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /** The owner supplies A only after authorizing a live context. JSON cannot select A. */
-internal class ApiDispatcher<A>(routes: List<ApiRoute<A>>, private val hasGrant: (A, String) -> Boolean) {
+internal class ApiDispatcher<A>(
+    routes: List<ApiRoute<A>>,
+    private val contextAllows: (A, String) -> Boolean = { _, _ -> true },
+    private val hasGrant: (A, String) -> Boolean,
+) {
     private val routes = routes.associateBy(ApiRoute<A>::method).also { require(it.size == routes.size) }
 
     fun registeredMethods(): Set<String> = routes.keys.toSet()
@@ -20,7 +24,7 @@ internal class ApiDispatcher<A>(routes: List<ApiRoute<A>>, private val hasGrant:
      * JavaScript. A schema declaration alone is never enough.
      */
     fun registeredMethods(authority: A): Set<String> = routes.values.asSequence()
-        .filter { it.permission == null || hasGrant(authority, it.permission) }
+        .filter { (it.permission == null || hasGrant(authority, it.permission)) && contextAllows(authority, it.method) }
         .mapTo(linkedSetOf()) { it.method }
 
     fun <R> dispatch(authority: A, wire: String, reject: (String) -> R, apply: (A, ApiOperation<A>, JsonArray) -> R): R {
@@ -34,6 +38,7 @@ internal class ApiDispatcher<A>(routes: List<ApiRoute<A>>, private val hasGrant:
         val args = request["args"] as? JsonArray ?: return reject("MALFORMED_REQUEST")
         val route = routes[method] ?: return reject("API_UNAVAILABLE")
         if (route.permission != null && !hasGrant(authority, route.permission)) return reject("PERMISSION_DENIED")
+        if (!contextAllows(authority, route.method)) return reject("PERMISSION_DENIED")
         if (args.size !in route.arguments) return reject("INVALID_ARGUMENTS")
         return apply(authority, route.operation, args)
     }

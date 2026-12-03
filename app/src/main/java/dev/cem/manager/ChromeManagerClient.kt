@@ -239,6 +239,9 @@ internal class ChromeManagerClient(
                 values.size <= MAX_METHODS &&
                     values.all { name -> name != null && name.length in 1..MAX_WIRE_NAME && name.none(Char::isISOControl) }
             }.orEmpty()
+            val apiSurface = row.getString("apiSurface")?.takeIf { it.length <= MAX_METADATA_CHARS }
+                ?: throw ManagerFailure("IPC_RESPONSE")
+            val i18nSnapshot = row.getString("i18n")?.takeIf { it.length <= MAX_METADATA_CHARS }
             val events = row.getStringArrayList("events")?.takeIf { values ->
                 values.size <= MAX_EVENTS &&
                     values.all { name -> name != null && name.length in 1..MAX_WIRE_NAME && name.none(Char::isISOControl) }
@@ -253,6 +256,8 @@ internal class ChromeManagerClient(
             ExecutionBatch(
                 endpoint, id, installation, generation, version, manifest, row.getBoolean("storageAllowed"), files,
                 registeredMethods = methods.distinct(),
+                apiSurfaceJson = apiSurface,
+                i18nSnapshotJson = i18nSnapshot,
                 deliveredEvents = events.distinct(),
             )
         }
@@ -436,6 +441,7 @@ internal class ChromeManagerClient(
         const val MAX_METHODS = 128
         const val MAX_EVENTS = 64
         const val MAX_WIRE_NAME = 128
+        const val MAX_METADATA_CHARS = 65_536
         const val PERMISSION_LIST_LIMIT = 64
         const val PERMISSION_CHARS = 64
         const val MAX_PERMISSION_CHARS = 1_024

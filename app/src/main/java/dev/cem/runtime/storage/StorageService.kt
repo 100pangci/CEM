@@ -124,6 +124,11 @@ internal class StorageService(
     /** Uninstall cleanup: persistent files and process-local values for the extension. */
     fun purgeExtension(extensionId: String) {
         local.purgeExtension(extensionId)
+        clearExtensionSession(extensionId)
+    }
+
+    /** Extension reload/disable clears session data without touching persistent local data. */
+    fun clearExtensionSession(extensionId: String) {
         session.purgeExtension(extensionId)
         synchronized(accessLock) {
             accessLevels.keys.removeAll { it.partition.extensionId == extensionId }

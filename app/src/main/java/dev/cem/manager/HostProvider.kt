@@ -300,6 +300,8 @@ class HostProvider : ContentProvider() {
                                         putStringArrayList("paths", ArrayList(batch.scripts.map { it.path }))
                                         putStringArrayList("scripts", ArrayList(batch.scripts.map { it.text }))
                                         putStringArrayList("methods", ArrayList(batch.registeredMethods.take(MAX_METHODS)))
+                                        putString("apiSurface", batch.apiSurfaceJson)
+                                        batch.i18nSnapshotJson?.let { putString("i18n", it) }
                                         putStringArrayList("events", ArrayList(batch.deliveredEvents.take(MAX_EVENTS)))
                                     }
                                 }))

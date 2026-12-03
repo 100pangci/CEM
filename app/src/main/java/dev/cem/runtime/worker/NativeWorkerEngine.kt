@@ -7,13 +7,15 @@ import java.nio.charset.StandardCharsets
  *
  * Method names and JVM signatures are part of the native ABI:
  * `onStarted()V`, `onStartFailed(String)V`,
- * `onEventSettled(JIString)V`, `onExited(String)V`.
+ * `onEventSettled(JIString)V`, `onExited(String)V`,
+ * `resolveModule(Ljava/lang/String;)[B`.
  */
 internal interface NativeWorkerCallback {
     fun onStarted()
     fun onStartFailed(reason: String)
     fun onEventSettled(eventId: Long, outcome: Int, reason: String)
     fun onExited(reason: String)
+    fun resolveModule(canonicalPath: String): ByteArray?
 }
 
 /**
@@ -21,7 +23,10 @@ internal interface NativeWorkerCallback {
  *
  * The native library embeds the pinned QuickJS-NG amalgamation plus the local
  * worker core. It does not load Chromium, Chrome or Android framework code and
- * exposes no network, filesystem or host object to JavaScript. Callers must
+ * exposes no network, filesystem or host object to JavaScript. The only JNI
+ * resource callback resolves bounded, static module imports through a nonblocking
+ * in-memory view of the committed package snapshot; it is not a general host
+ * request bridge. Callers must
  * treat [isAvailable] == false as "no JavaScript worker capability"; they must
  * not substitute a success placeholder.
  */
@@ -59,6 +64,7 @@ internal object NativeWorkerEngine : WorkerEngine {
     external fun nativeCreate(
         source: ByteArray,
         sourceName: ByteArray,
+        isModule: Boolean,
         callback: NativeWorkerCallback,
     ): Long
 
@@ -82,9 +88,10 @@ internal object NativeWorkerEngine : WorkerEngine {
         script: WorkerScript,
         private val listener: WorkerListener,
     ) : WorkerEngineHandle, NativeWorkerCallback {
+        private val moduleResolver = script.moduleResolver
         private val lock = Any()
         private var handle: Long = 0L
-        private var released = false
+        @Volatile private var released = false
         private var exitReported = false
 
         init {
@@ -92,6 +99,7 @@ internal object NativeWorkerEngine : WorkerEngine {
                 NativeWorkerEngine.nativeCreate(
                     script.bytes,
                     script.name.toByteArray(StandardCharsets.US_ASCII),
+                    script.isModule,
                     this,
                 )
             } catch (_: Throwable) {
@@ -185,7 +193,18 @@ internal object NativeWorkerEngine : WorkerEngine {
             if (report) listener.onExited(reason.take(MAX_REASON_CHARS))
         }
 
-        private fun isReleased(): Boolean = synchronized(lock) { released }
+        override fun resolveModule(canonicalPath: String): ByteArray? {
+            if (isReleased()) return null
+            return try {
+                val source = moduleResolver?.resolve(canonicalPath) ?: return null
+                if (source.size > WorkerScript.MAX_SOURCE_BYTES) return null
+                source.copyOf()
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        private fun isReleased(): Boolean = released
 
         private fun toOutcome(outcome: Int, reason: String): WorkerEventOutcome = when (outcome) {
             0 -> WorkerEventOutcome.Completed

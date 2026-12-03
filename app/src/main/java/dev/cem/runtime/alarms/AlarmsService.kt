@@ -66,6 +66,8 @@ internal class AlarmsService(
 
     val supportsPersistence: Boolean get() = persist != null
 
+    fun nowMillis(): Long = clock()
+
     @Synchronized
     fun create(
         partition: StoragePartition,
@@ -143,7 +145,9 @@ internal class AlarmsService(
     fun poll(nowMillis: Long = clock()): List<DueAlarm> {
         require(nowMillis >= 0) { "nowMillis must be non-negative" }
         val due = mutableListOf<DueAlarm>()
-        for ((partition, alarms) in partitions) {
+        val schedule = partitions.entries.iterator()
+        while (schedule.hasNext()) {
+            val (partition, alarms) = schedule.next()
             var changed = false
             val iterator = alarms.entries.iterator()
             while (iterator.hasNext()) {
@@ -169,6 +173,7 @@ internal class AlarmsService(
                 }
                 entry.setValue(alarm.copy(scheduledTime = next))
             }
+            if (alarms.isEmpty()) schedule.remove()
             if (changed) save(partition)
         }
         return due

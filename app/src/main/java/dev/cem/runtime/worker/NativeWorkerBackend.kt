@@ -8,18 +8,19 @@ package dev.cem.runtime.worker
  * vulnerability. This remains an experimental execution backend.
  *
  * ## Explicit capabilities
- * - classic script evaluation, `self`/`globalThis`, addEventListener,
- *   onmessage, setTimeout/setInterval/clearTimeout/clearInterval,
- *   queueMicrotask and a bounded console;
+ * - classic scripts and MV3 ES modules with bounded, package-relative static
+ *   imports; `self`/`globalThis`, addEventListener, onmessage,
+ *   setTimeout/setInterval/clearTimeout/clearInterval, queueMicrotask and a
+ *   bounded console;
  * - one event at a time; handlers may return a Promise that is awaited;
  * - no listener => permanent failure; throw/reject => retryable failure.
  *
  * ## Explicit missing features (fail closed)
  * - no `chrome.*`/`browser.*`, extension origin, popup/options, alarms,
  *   declarativeNetRequest or storage APIs;
- * - no fetch/XMLHttpRequest/WebSocket/EventSource, no import/importScripts/
- *   require/dynamic import, no filesystem/std/os/process, no Android/JNI
- *   object exposure, no crypto/IndexedDB/localStorage;
+ * - no fetch/XMLHttpRequest/WebSocket/EventSource, no dynamic `import()`,
+ *   `importScripts`, require, filesystem/std/os/process, Android/JNI object
+ *   exposure, crypto/IndexedDB/localStorage;
  * - no Worker nesting, SharedArrayBuffer host hooks, WebAssembly, source maps,
  *   DevTools protocol, transferable/structured-clone semantics or event ports;
  * - event payloads are opaque strings, not structured clones;
@@ -27,9 +28,10 @@ package dev.cem.runtime.worker
  *   host keepalive is fabricated by this backend.
  *
  * Native limits are fixed by the C++ core: 16 MiB heap, 256 KiB JS stack,
- * 2 MiB source, 512 B event name, 256 KiB UTF-8 payload, 2 s startup and 8 s
- * event budgets, 4096 jobs per event, 128 timers, 64 timer callbacks per turn,
- * 16384 idle timer callbacks/microtasks per second and 64 KiB console capture.
+ * 2 MiB entry script and static module graph, 128 modules including the entry, 512 B event
+ * name, 256 KiB UTF-8 payload, 2 s startup and 8 s event budgets, 4096 jobs per
+ * event, 128 timers, 64 timer callbacks per turn, 16384 idle timer
+ * callbacks/microtasks per second and 64 KiB console capture.
  */
 internal class NativeWorkerBackend(
     private val sources: WorkerSourceResolver,

@@ -15,9 +15,10 @@ import dev.cem.bridge.rpc.RpcPermissionGate
 import dev.cem.contract.TransportSessionId
 import dev.cem.contract.World
 import dev.cem.runtime.api.ApiDispatcher
-import dev.cem.runtime.api.ApiOperation
+import dev.cem.runtime.api.ApiFailureException
 import dev.cem.runtime.api.ApiResult
-import dev.cem.runtime.api.ApiRoute
+import dev.cem.runtime.api.ExtensionApiCaller
+import dev.cem.runtime.api.RuntimeApiModule
 import dev.cem.runtime.event.EventRouter
 import dev.cem.runtime.event.EventTarget
 import dev.cem.runtime.install.InstallException
@@ -33,8 +34,11 @@ import dev.cem.runtime.platform.WorkerPlatform
 import dev.cem.runtime.resource.ResourceManager
 import dev.cem.runtime.resource.resourceSnapshot
 import dev.cem.runtime.storage.LocalStorage
+import dev.cem.runtime.storage.StorageArea
 import dev.cem.runtime.storage.StoragePartition
 import dev.cem.runtime.storage.StorageQuotaExceededException
+import dev.cem.runtime.storage.StorageService
+import dev.cem.runtime.worker.ScheduledTask
 import dev.cem.runtime.worker.WorkerDispatchRejection
 import dev.cem.runtime.worker.WorkerDispatchResult
 import dev.cem.runtime.worker.WorkerEvent
@@ -43,7 +47,6 @@ import dev.cem.runtime.worker.WorkerSnapshot
 import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Path
-import java.util.IdentityHashMap
 import java.util.UUID
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -67,6 +70,12 @@ internal data class DocumentObservation(
 
 internal class RuntimeDocument
 internal class RuntimeEndpoint
+
+/** In-process capability held by a trusted page or worker adapter, not a wire credential. */
+internal class TrustedExtensionContext internal constructor(
+    val endpoint: RuntimeEndpoint,
+    val context: RuntimeContext,
+)
 
 /** A trusted adapter assigns one key to each execution context in its session. Not a wire field. */
 internal data class RuntimeContext(
@@ -99,6 +108,10 @@ internal data class ApiMetadata(
      * installation. Page JavaScript must not invent a method merely because its schema exists.
      */
     val registeredMethods: Set<String> = emptySet(),
+    /** JSON description of registered methods, callable methods and events for content-api.js. */
+    val apiSurface: JsonObject = JsonObject(emptyMap()),
+    /** Bounded, installation-bound catalog for synchronous chrome.i18n bindings. */
+    val i18nSnapshot: JsonObject? = null,
     /** Event names this runtime may currently deliver to the endpoint. */
     val deliveredEvents: Set<String> = emptySet(),
 )
@@ -125,31 +138,19 @@ internal sealed interface RuntimePortOpen {
  */
 internal class ExtensionRuntime(
     private val registry: InstallationStore,
-    private val storage: LocalStorage,
+    storage: LocalStorage,
     verifiedTimings: Set<RunAt>,
     private val contexts: HostContextTable = HostContextTable(),
     private val platform: WorkerPlatform = WorkerPlatform(),
+    private val apis: RuntimeApiModule = RuntimeApiModule(StorageService(storage)),
 ) : AutoCloseable {
     private val timings = verifiedTimings.toSet()
     private val gate = RpcPermissionGate(contexts)
     private val permissions = PermissionManager()
     private val dispatcher = ApiDispatcher(
-        listOf(
-            storageRoute("get", 0..1) { partition, args -> ApiResult.Value(storage.get(partition, args.firstOrNull() ?: JsonNull)) },
-            storageRoute("getKeys", 0..0) { partition, _ ->
-                ApiResult.Value(JsonArray(storage.getKeys(partition).map(::JsonPrimitive)))
-            },
-            storageRoute("getBytesInUse", 0..1) { partition, args ->
-                ApiResult.Value(JsonPrimitive(storage.getBytesInUse(partition, args.firstOrNull() ?: JsonNull)))
-            },
-            storageRoute("set", 1..1) { partition, args ->
-                val values = args[0] as? JsonObject ?: throw IllegalArgumentException("expected a storage object")
-                ApiResult.StorageChanged(storage.set(partition, values))
-            },
-            storageRoute("remove", 1..1) { partition, args -> ApiResult.StorageChanged(storage.remove(partition, args[0])) },
-            storageRoute("clear", 0..0) { partition, _ -> ApiResult.StorageChanged(storage.clear(partition)) },
-        ),
-        hasGrant = { authority, permission -> permissions.allowsApi(authority.scope, authority.extension.permissions, permission) },
+        apis.routes(),
+        contextAllows = apis::contextAllows,
+        hasGrant = ::hasGrant,
     )
     private val installed = registry.summarize { it.runtimeRevision() }.associateByTo(linkedMapOf()) { it.identity.extensionId }
     private val documents = linkedMapOf<RuntimeDocument, ActiveDocument>()
@@ -163,12 +164,13 @@ internal class ExtensionRuntime(
     private val events = EventRouter()
     private val messages = MessageService(platform.nowMillis, ::isAuthorizedScope)
     private val messageEndpoints = LinkedHashMap<RuntimeEndpoint, MessageService.Endpoint>()
-    private val requestTokens = IdentityHashMap<MessageService.Request, String>()
     private val requestsByToken = HashMap<String, RequestToken>()
-    private val portTokens = IdentityHashMap<MessageService.Port, String>()
     private val portsByToken = HashMap<String, PortToken>()
-    private val sessionProfiles = LinkedHashMap<TransportSessionId, MutableSet<ProfileKey>>()
+    private val sessionProfiles = LinkedHashMap<TransportSessionId, MutableMap<ProfileKey, UUID>>()
     private val observedProfiles = linkedSetOf<ProfileKey>()
+    private var alarmTask: ScheduledTask? = null
+    private var alarmTime: Long? = null
+    private var alarmTicket = 0L
     private var closed = false
 
     init {
@@ -222,7 +224,7 @@ internal class ExtensionRuntime(
     fun uninstall(id: String) {
         // Revoke first. On cleanup failure the installation stays disabled and removal can be retried.
         setEnabled(id, false)
-        storage.purgeExtension(id)
+        apis.storage.purgeExtension(id)
         registry.uninstall(id)
         installed.remove(id)
     }
@@ -230,12 +232,7 @@ internal class ExtensionRuntime(
     @Synchronized
     fun openDocument(observation: DocumentObservation): RuntimeDocument? {
         if (closed || observation.profile.incognito || observation.url.length > MAX_URL_CHARS) return null
-        if (documents.values.any { active ->
-                val other = active.observation
-                other.session == observation.session &&
-                    (other.profile == observation.profile) != (other.stableProfileId == observation.stableProfileId)
-            }
-        ) return null
+        if (profileConflict(observation.session, observation.profile, observation.stableProfileId)) return null
         val sameFrame = documents.entries.firstOrNull { (_, active) ->
             val other = active.observation
             other.session == observation.session && other.profile == observation.profile && other.frame == observation.frame
@@ -254,7 +251,7 @@ internal class ExtensionRuntime(
         if (documents.size >= MAX_DOCUMENTS) return null
         return RuntimeDocument().also { handle ->
             documents[handle] = ActiveDocument(observation, installed.values.filter { it.enabled }.map { it.identity })
-            observeProfile(observation.session, observation.profile)
+            observeProfile(observation.session, observation.profile, observation.stableProfileId)
         }
     }
 
@@ -316,9 +313,40 @@ internal class ExtensionRuntime(
     @Synchronized
     fun closeSession(session: TransportSessionId) {
         documents.filterValues { it.observation.session == session }.keys.toList().forEach(::closeDocument)
+        endpoints.filterValues { it.scope.session == session }.keys.toList().forEach(::dropEndpoint)
         permissions.revokeSession(session)
         contexts.revokeSession(session)
         releaseSessionProfiles(session)
+    }
+
+    /** Only called after a host proves an extension-owned realm, never for a content script. */
+    @Synchronized
+    fun openTrustedContext(
+        installation: InstallationRef,
+        context: RuntimeContext,
+        stableProfileId: UUID,
+    ): TrustedExtensionContext? {
+        if (closed || context.profile.incognito || endpoints.size >= HostContextTable.DEFAULT_MAX_ACTIVE_LEASES) return null
+        val revision = installed[installation.installation.extensionId]
+            ?.takeIf { it.enabled && it.permissions.installation == installation } ?: return null
+        if (profileConflict(context.session, context.profile, stableProfileId)) return null
+        if (endpoints.values.any {
+                val scope = it.scope
+                scope.session == context.session && scope.profile == context.profile &&
+                    scope.frame == context.frame && scope.document == context.document && scope.installation == installation
+            }) return null
+        val endpoint = createEndpoint(context.session, context.profile, context.frame, context.document, stableProfileId, revision, true)
+        if (!bind(endpoint, context, World.ISOLATED)) {
+            dropEndpoint(endpoint)
+            return null
+        }
+        return TrustedExtensionContext(endpoint, context)
+    }
+
+    @Synchronized
+    fun closeTrustedContext(handle: TrustedExtensionContext) {
+        val active = endpoints[handle.endpoint] ?: return
+        if (active.trustedContext && active.authority?.context == handle.context) dropEndpoint(handle.endpoint)
     }
 
     /** Called only after the adapter has identified the isolated execution context. */
@@ -346,7 +374,9 @@ internal class ExtensionRuntime(
 
     @Synchronized
     fun metadata(endpoint: RuntimeEndpoint): ApiMetadata? = endpoints[endpoint]?.takeIf { available(endpoint) }?.let {
-        val methods = dispatcher.registeredMethods(it)
+        val methods = dispatcher.registeredMethods(it).filterTo(linkedSetOf()) { method ->
+            method != "runtime.getURL" || it.extensionResourceBase != null
+        }
         ApiMetadata(
             id = it.extension.identity.extensionId,
             installationId = it.extension.identity.installationId,
@@ -355,6 +385,8 @@ internal class ExtensionRuntime(
             manifestText = it.extension.manifestJson.toString(),
             storageAllowed = it.storageAllowed,
             registeredMethods = methods,
+            apiSurface = dev.cem.runtime.api.JavaScriptApiSurface.describe(methods, deliveredEvents(it, methods)),
+            i18nSnapshot = apis.i18n.snapshot(it),
             deliveredEvents = deliveredEvents(it, methods),
         )
     }
@@ -511,8 +543,9 @@ internal class ExtensionRuntime(
     @Synchronized
     fun drainRuntimeEvents(endpoint: RuntimeEndpoint, context: RuntimeContext, world: World): List<ApiEvent> {
         val active = liveActive(endpoint, context, world) ?: return emptyList()
-        val peer = messageEndpoints[endpoint] ?: return emptyList()
-        return messages.drain(peer).mapNotNull { deliveryEvent(active, it) }
+        val deliveries = active.drainEvents()
+        val peer = messageEndpoints[endpoint] ?: return deliveries
+        return deliveries + messages.drain(peer).mapNotNull { deliveryEvent(active, it) }
     }
 
     /**
@@ -557,6 +590,18 @@ internal class ExtensionRuntime(
         if (profile.incognito || profile !in observedProfiles) {
             return WorkerDispatchResult.Rejected(WorkerDispatchRejection.PROFILE_NOT_REGISTERED)
         }
+        if (platform.requiresSourcePreparation()) {
+            val snapshot = try {
+                registry.get(extensionId).takeIf {
+                    it.enabled && it.identity == revision.identity && it.generation == revision.generation
+                }
+            } catch (_: IOException) {
+                null
+            } ?: return WorkerDispatchResult.Rejected(WorkerDispatchRejection.NOT_REGISTERED)
+            if (!platform.prepare(snapshot)) {
+                return WorkerDispatchResult.Rejected(WorkerDispatchRejection.NOT_REGISTERED)
+            }
+        }
         return platform.dispatch(revision.permissions.installation, profile, event)
     }
 
@@ -584,10 +629,6 @@ internal class ExtensionRuntime(
         messageEndpoints.keys.toList().forEach { endpoint ->
             messageEndpoints.remove(endpoint)?.let(messages::detach)
         }
-        requestTokens.clear()
-        requestsByToken.clear()
-        portTokens.clear()
-        portsByToken.clear()
         observedProfiles.clear()
         sessionProfiles.clear()
         permissions.clear()
@@ -604,12 +645,15 @@ internal class ExtensionRuntime(
         }
         boundContexts.clear()
         permissions.clear()
-        requestTokens.clear()
-        requestsByToken.clear()
-        portTokens.clear()
-        portsByToken.clear()
         observedProfiles.clear()
         sessionProfiles.clear()
+        requestsByToken.clear()
+        portsByToken.clear()
+        apis.storage.clearSessionData()
+        apis.alarms.clearAllData()
+        alarmTask?.cancel()
+        alarmTask = null
+        installed.keys.toList().forEach(platform::invalidateExtension)
         platform.close()
         contexts.close()
     }
@@ -622,11 +666,18 @@ internal class ExtensionRuntime(
         val revision = extension.runtimeRevision()
         installed[extension.id] = revision
         if (previous != null) {
+            platform.invalidateExtension(extension.id)
             permissions.revokeInstallation(previous.permissions.installation)
             revoke(previous.identity)
             messages.revoke(previous.permissions.installation)
             revokeMessageTokens(previous.permissions.installation)
             undeployWorker(previous.permissions.installation)
+            apis.storage.clearExtensionSession(extension.id)
+            apis.action.clearExtension(extension.id)
+            apis.alarms.purgeExtension(extension.id)
+            apis.contextMenus.clearExtension(extension.id)
+            apis.i18n.invalidate(previous.permissions.installation)
+            scheduleAlarms()
         }
         if (revision.enabled) {
             check(contexts.registerInstallation(extension.identity))
@@ -660,7 +711,18 @@ internal class ExtensionRuntime(
             document.eligible.remove(identity)
             document.endpoints.remove(identity)?.let(::dropEndpoint)
         }
+        endpoints.filterValues { it.extension.identity == identity }.keys.toList().forEach(::dropEndpoint)
     }
+
+    private fun profileConflict(session: TransportSessionId, profile: ProfileKey, partition: UUID): Boolean =
+        sessionProfiles.any { (owner, profiles) ->
+            profiles.any { (key, stable) ->
+                (key == profile && stable != partition) || (owner == session && stable == partition && key != profile)
+            }
+        } || endpoints.values.any {
+            (it.scope.profile == profile && it.storagePartition.profileId != partition) ||
+                (it.scope.session == session && it.storagePartition.profileId == partition && it.scope.profile != profile)
+        }
 
     private fun available(endpoint: RuntimeEndpoint): Boolean =
         endpoints[endpoint]?.let { it.authority == null || isLive(endpoint) } == true
@@ -676,31 +738,42 @@ internal class ExtensionRuntime(
     private fun createEndpoint(document: ActiveDocument, extension: Revision): RuntimeEndpoint? {
         if (endpoints.size >= HostContextTable.DEFAULT_MAX_ACTIVE_LEASES) return null
         val observation = document.observation
-        val scope = ExecutionScope(observation.session, observation.profile, observation.frame, observation.document, extension.permissions.installation)
-        val binding = LeaseBinding(scope.session, scope.frame, scope.document, scope.profile, scope.installation.installation)
+        return createEndpoint(
+            observation.session, observation.profile, observation.frame, observation.document,
+            observation.stableProfileId, extension, false,
+        ).also { document.endpoints[extension.identity] = it }
+    }
+
+    private fun createEndpoint(
+        session: TransportSessionId,
+        profile: ProfileKey,
+        frame: FrameKey,
+        document: DocumentKey,
+        stableProfileId: UUID,
+        extension: Revision,
+        trusted: Boolean,
+    ): RuntimeEndpoint {
+        val scope = ExecutionScope(session, profile, frame, document, extension.permissions.installation)
+        val binding = LeaseBinding(session, frame, document, profile, extension.identity)
         return RuntimeEndpoint().also { endpoint ->
-            document.endpoints[extension.identity] = endpoint
             endpoints[endpoint] = ActiveEndpoint(
-                endpoint, binding, scope, extension, StoragePartition(observation.stableProfileId, extension.identity.extensionId),
+                endpoint, binding, scope, extension, StoragePartition(stableProfileId, extension.identity.extensionId), trusted,
             )
         }
     }
 
-    private fun storageRoute(
-        method: String,
-        arguments: IntRange,
-        handler: (StoragePartition, JsonArray) -> ApiResult,
-    ): ApiRoute<ActiveEndpoint> = ApiRoute("storage.local.$method", "storage", arguments, ApiOperation { authority, args ->
-        handler(authority.partition, args)
-    })
-
     private fun handle(active: ActiveEndpoint, wire: String): ApiReply = try {
-        dispatcher.dispatch(active, wire, { failure(it) }) { authority, operation, args ->
-            when (val result = operation.invoke(authority, args)) {
-                is ApiResult.Value -> success(result.value)
-                is ApiResult.StorageChanged -> changes(authority, result.changes)
+        dispatcher.dispatch(active, wire, { failure(it) }) { _, operation, args ->
+            when (val result = operation.invoke(active, args)) {
+                is ApiResult.Value -> {
+                    scheduleAlarms()
+                    success(result.value)
+                }
+                is ApiResult.StorageChanged -> changes(active, result)
             }
         }
+    } catch (error: ApiFailureException) {
+        failure(error.code)
     } catch (_: IllegalArgumentException) {
         failure("INVALID_ARGUMENTS")
     } catch (_: StorageQuotaExceededException) {
@@ -709,16 +782,71 @@ internal class ExtensionRuntime(
         failure("STORAGE_ERROR")
     }
 
-    private fun changes(source: ActiveEndpoint, changes: JsonObject): ApiReply {
-        if (changes.isEmpty()) return success()
-        val args = JsonArray(listOf(changes, JsonPrimitive("local")))
+    private fun scheduleAlarms() {
+        val next = apis.alarms.nextScheduledTimeMillis()
+        if (next == alarmTime) return
+        alarmTask?.cancel()
+        val ticket = ++alarmTicket
+        alarmTime = next
+        alarmTask = next?.let {
+            val delay = (it - apis.alarms.nowMillis()).coerceIn(0L, MAX_ALARM_TIMER_DELAY_MS)
+            platform.schedule(delay) { fireAlarms(ticket) }
+        }
+    }
+
+    @Synchronized
+    private fun fireAlarms(ticket: Long) {
+        if (closed || ticket != alarmTicket) return
+        alarmTime = null
+        alarmTask = null
+        try {
+            for ((partition, alarm) in apis.alarms.poll()) {
+                val revision = installed[partition.extensionId]?.takeIf { it.enabled && it.permissions.permitsApi("alarms") }
+                    ?: continue
+                val args = JsonArray(listOf(alarm.toJson()))
+                val weight = args.toString().length
+                for (target in endpoints.values) {
+                    if (target.trustedContext && target.storagePartition == partition &&
+                        target.scope.installation == revision.permissions.installation && isLive(target.endpoint)
+                    ) target.enqueue(ApiEvent(target.endpoint, "alarms.onAlarm", args), weight)
+                }
+                val profiles = sessionProfiles.values.flatMap { byProfile ->
+                    byProfile.filterValues { it == partition.profileId }.keys
+                }.toSet()
+                for (profile in profiles) dispatchBackgroundEvent(partition.extensionId, profile, WorkerEvent("alarms.onAlarm", args.toString()))
+            }
+        } finally {
+            scheduleAlarms()
+        }
+    }
+
+    private fun changes(source: ActiveEndpoint, result: ApiResult.StorageChanged): ApiReply {
+        if (result.changes.isEmpty()) return success()
+        val area = checkNotNull(StorageArea.fromWireName(result.areaName))
+        val args = JsonArray(listOf(result.changes, JsonPrimitive(area.wireName)))
         val targets = endpoints.entries.mapNotNull { (endpoint, target) ->
-            if (source.partition != target.partition ||
-                source.extension.identity != target.extension.identity ||
-                source.extension.generation != target.extension.generation
+            if (source.storagePartition != target.storagePartition ||
+                source.scope.installation != target.scope.installation ||
+                !apis.storage.allows(area, target.storagePartition, target.trustedContext)
             ) null else eventTarget(endpoint, target)
         }
-        return success().copy(events = events.broadcast("storage.onChanged", args, "storage", targets))
+        val deliveries = events.broadcast("storage.onChanged", args, "storage", targets)
+        // Only endpoints owned by the sending host may be returned on its reply transport.
+        // Other hosts pull the delivery from the exact destination endpoint.
+        val weight by lazy { args.toString().length }
+        val inline = deliveries.filter { delivery ->
+            val target = endpoints[delivery.destination] ?: return@filter false
+            if (!source.trustedContext && !target.trustedContext && target.scope.session == source.scope.session) true else {
+                target.enqueue(delivery, weight, area)
+                false
+            }
+        }
+        return success().copy(events = inline)
+    }
+
+    private fun hasGrant(caller: ExtensionApiCaller, permission: String): Boolean {
+        val revision = installed[caller.extensionId]?.takeIf { it.enabled } ?: return false
+        return permissions.allowsApi(caller.scope, revision.permissions, permission)
     }
 
     private fun eventTarget(endpoint: RuntimeEndpoint, active: ActiveEndpoint): EventTarget =
@@ -737,6 +865,7 @@ internal class ExtensionRuntime(
         add("runtime.onPortMessage")
         add("runtime.onPortDisconnect")
         if (active.storageAllowed) add("storage.onChanged")
+        if ("alarms.get" in registeredMethods) add("alarms.onAlarm")
     }
 
     private fun isAuthorizedScope(scope: ExecutionScope): Boolean {
@@ -768,24 +897,18 @@ internal class ExtensionRuntime(
     }
 
     private fun messagePeer(active: ActiveEndpoint): MessageService.Endpoint? =
-        messageEndpoints[active.endpoint] ?: messages.attach(active.scope, active.partition.profileId)?.also {
+        messageEndpoints[active.endpoint] ?: messages.attach(active.scope, active.storagePartition.profileId)?.also {
             messageEndpoints[active.endpoint] = it
         }
 
     private fun requestToken(request: MessageService.Request, installation: InstallationRef): String =
-        requestTokens[request] ?: newToken().also { token ->
-            requestTokens[request] = token
-            requestsByToken[token] = RequestToken(request, installation)
-        }
+        request.token.also { requestsByToken[it] = RequestToken(request, installation) }
 
     private fun resolveRequest(token: String, installation: InstallationRef): MessageService.Request? =
         canonicalToken(token)?.let(requestsByToken::get)?.takeIf { it.installation == installation }?.request
 
     private fun portToken(port: MessageService.Port, installation: InstallationRef): String =
-        portTokens[port] ?: newToken().also { token ->
-            portTokens[port] = token
-            portsByToken[token] = PortToken(port, installation)
-        }
+        port.token.also { portsByToken[it] = PortToken(port, installation) }
 
     private fun resolvePort(token: String, installation: InstallationRef): MessageService.Port? =
         canonicalToken(token)?.let(portsByToken::get)?.takeIf { it.installation == installation }?.port
@@ -796,22 +919,16 @@ internal class ExtensionRuntime(
         null
     }
 
-    private fun newToken(): String = UUID.randomUUID().toString()
-
     private fun revokeMessageTokens(installation: InstallationRef) {
-        requestsByToken.entries.filter { it.value.installation == installation }.map { it.key }.forEach { token ->
-            requestsByToken.remove(token)?.let { requestTokens.remove(it.request) }
-        }
-        portsByToken.entries.filter { it.value.installation == installation }.map { it.key }.forEach { token ->
-            portsByToken.remove(token)?.let { portTokens.remove(it.port) }
-        }
+        requestsByToken.entries.removeAll { it.value.installation == installation }
+        portsByToken.entries.removeAll { it.value.installation == installation }
     }
 
     private fun deliveryEvent(active: ActiveEndpoint, delivery: MessageService.Delivery): ApiEvent? =
         when (delivery) {
             is MessageService.Delivery.Message -> {
                 val message = jsonElement(delivery.json) ?: return null
-                val token = requestTokens[delivery.request] ?: return null
+                val token = requestsByToken[delivery.request.token]?.request?.token ?: return null
                 ApiEvent(
                     active.endpoint,
                     EVENT_ON_MESSAGE,
@@ -819,8 +936,8 @@ internal class ExtensionRuntime(
                 )
             }
             is MessageService.Delivery.Response -> {
-                val token = requestTokens.remove(delivery.request) ?: return null
-                requestsByToken.remove(token)
+                val token = delivery.request.token
+                if (requestsByToken.remove(token) == null) return null
                 ApiEvent(
                     active.endpoint,
                     EVENT_MESSAGE_RESPONSE,
@@ -834,7 +951,7 @@ internal class ExtensionRuntime(
                 )
             }
             is MessageService.Delivery.Connected -> {
-                val token = portTokens[delivery.port] ?: return null
+                val token = portsByToken[delivery.port.token]?.port?.token ?: return null
                 ApiEvent(
                     active.endpoint,
                     EVENT_ON_CONNECT,
@@ -842,13 +959,13 @@ internal class ExtensionRuntime(
                 )
             }
             is MessageService.Delivery.PortMessage -> {
-                val token = portTokens[delivery.port] ?: return null
+                val token = portsByToken[delivery.port.token]?.port?.token ?: return null
                 val message = jsonElement(delivery.json) ?: return null
                 ApiEvent(active.endpoint, EVENT_PORT_MESSAGE, JsonArray(listOf(JsonPrimitive(token), message)))
             }
             is MessageService.Delivery.Disconnected -> {
-                val token = portTokens.remove(delivery.port) ?: return null
-                portsByToken.remove(token)
+                val token = delivery.port.token
+                if (portsByToken.remove(token) == null) return null
                 ApiEvent(active.endpoint, EVENT_PORT_DISCONNECT, JsonArray(listOf(JsonPrimitive(token))))
             }
         }
@@ -865,11 +982,9 @@ internal class ExtensionRuntime(
         put("documentId", sender.documentId)
     }
 
-    private fun observeProfile(session: TransportSessionId, profile: ProfileKey) {
-        if (profile.incognito) return
-        observedProfiles += profile
-        sessionProfiles.getOrPut(session) { linkedSetOf() } += profile
-        deployWorkers(profile)
+    private fun observeProfile(session: TransportSessionId, profile: ProfileKey, stableProfileId: UUID) {
+        sessionProfiles.getOrPut(session) { linkedMapOf() }[profile] = stableProfileId
+        if (observedProfiles.add(profile)) deployWorkers(profile)
     }
 
     private fun deployWorkers(profile: ProfileKey) {
@@ -894,7 +1009,7 @@ internal class ExtensionRuntime(
 
     private fun releaseSessionProfiles(session: TransportSessionId) {
         val profiles = sessionProfiles.remove(session) ?: return
-        for (profile in profiles) {
+        for (profile in profiles.keys) {
             if (sessionProfiles.values.any { profile in it }) continue
             observedProfiles.remove(profile)
             platform.unregisterProfile(profile)
@@ -912,19 +1027,51 @@ internal class ExtensionRuntime(
 
     private data class Authority(val context: RuntimeContext, val lease: LeaseHandle)
 
+    private data class QueuedEvent(val event: ApiEvent, val weight: Int, val storageArea: StorageArea?)
+
     private inner class ActiveEndpoint(
         val endpoint: RuntimeEndpoint,
         val binding: LeaseBinding,
-        val scope: ExecutionScope,
+        override val scope: ExecutionScope,
         val extension: Revision,
-        val partition: StoragePartition,
-    ) {
+        override val storagePartition: StoragePartition,
+        override val trustedContext: Boolean,
+    ) : ExtensionApiCaller {
         var authority: Authority? = null
+        private val pendingEvents = ArrayDeque<QueuedEvent>()
+        private var pendingChars = 0
+        override val manifestJson: JsonObject get() = extension.manifestJson
         val storageAllowed: Boolean get() = permissions.allowsApi(scope, extension.permissions, "storage")
+
+        private fun currentSnapshot(): InstalledExtension? = try {
+            registry.get(extensionId).takeIf { it.enabled && it.identity == extension.identity && it.generation == extension.generation }
+        } catch (_: IOException) {
+            null
+        }
+
+        override fun hasExtensionResource(path: String): Boolean = currentSnapshot()?.resourceSize(path) != null
+        override fun readExtensionResource(path: String, maxBytes: Long): ByteArray? = currentSnapshot()?.readResource(path, maxBytes)
+
+        fun enqueue(event: ApiEvent, weight: Int, area: StorageArea? = null) {
+            if (pendingEvents.size >= MAX_PENDING_EVENTS || weight > MAX_PENDING_EVENT_CHARS - pendingChars) return
+            pendingEvents.addLast(QueuedEvent(event, weight, area))
+            pendingChars += weight
+        }
+
+        fun drainEvents(): List<ApiEvent> = buildList {
+            while (pendingEvents.isNotEmpty()) {
+                val (event, weight, area) = pendingEvents.removeFirst()
+                pendingChars -= weight
+                if (area == null || (storageAllowed && apis.storage.allows(area, storagePartition, trustedContext))) add(event)
+            }
+        }
     }
 
     private companion object {
         const val MAX_DOCUMENTS = 1024
+        const val MAX_PENDING_EVENTS = 32
+        const val MAX_PENDING_EVENT_CHARS = 64 * 1024
+        const val MAX_ALARM_TIMER_DELAY_MS = 60_000L
         const val MAX_PHASE_SCRIPT_BYTES = 256L * 1024
         const val MAX_URL_CHARS = 8192
         const val EVENT_ON_MESSAGE = "runtime.onMessage"

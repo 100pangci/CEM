@@ -1,3 +1,15 @@
+# Phase 3.2 Runtime 集成进度（2026-12-03）
+
+Phase 3.2 从 `d887d730ce7020347fc36a81c89bb92fa111232e`（`main`，CEM `0.8.0`）开始。正式 `ExtensionRuntime` 已改为单一 `RuntimeApiModule` route 集合，并接入 Storage/I18n/Action/Alarms/ContextMenus 服务；消息事件与 storage access-level 按 endpoint 管理。QuickJS-NG 增加有界静态 ES module 图解析，安装快照 source resolver 接入 Debug opt-in worker backend，Release 仍关闭。Adaptive Host 缓存键增加 base/split DEX 内容 fingerprint，Popup/Options 管理 UI 显示“声明”和“当前可用”状态。
+
+**本轮代码验证已完成，普通 Chrome 标签执行仍未验收。** `assembleDebug assembleDebugAndroidTest testDebugUnitTest lintDebug` 通过；JVM 589 项、0 失败、0 错误、6 跳过；Debug JNI 四 ABI 构建成功；Native CTest 2/2、APK audit 27 项、Chrome adapter Python 回归 13 项通过。隔离 `deviceSmoke` APK 与 AndroidTest APK 已在 ARM64 真机直接安装并运行，安装快照到 ExtensionRuntime 的 QuickJS 模块事件用例通过。完整结果与设备数据事件见 [Phase 3.2 Runtime 集成记录](evidence/phase32-runtime-integration.md)。
+
+真机基线为 Android 17/API 37/ARM64、Play Chrome `158.0.8127.107`（versionCode `812710704`）。一次针对正式 `dev.cem.probe` 的 `connectedDebugAndroidTest` 结束后，CEM 包和私有数据目录均不在设备上；Gradle XML 报告 0 tests，但当时 instrumentation 流记录的旧 smoke 项为 PASSED。用户选择重装空白 CEM 后，已恢复同签名 `0.8.0`/7；此前两款已启用扩展的私有安装记录和授权已丢失，不能标为保留。解锁后管理面 smoke 确认 CEM 界面可渲染、Shell Binder 调用被拒绝且 Chrome 未受影响。
+
+普通 Chrome Tab → Profile/WebContents/Target/Frame/Document/ExecutionContext 的可信关联和原版 Chrome DNR 请求宿主仍不可用，生产执行 gate 保持关闭。QuickJS 仍是同进程实验后端，未接 `chrome.*` binding、fetch 或独立进程隔离；设备 Worker smoke 只证明 CEM 自有夹具从已提交安装快照进入 Runtime 并执行静态模块事件。解锁后隔离 WebView fixture 的 Popup/Options HTML/CSS/JavaScript smoke 通过，不代表真实扩展 Origin 或页面 API 已可用。六款原样第三方扩展本轮没有在 Chrome 中运行。逐项状态和证据级别见 [Phase 3.2 Runtime 集成记录](evidence/phase32-runtime-integration.md)。
+
+---
+
 # Phase 3.1 进度（2026-12-02）
 
 ## Adaptive Host

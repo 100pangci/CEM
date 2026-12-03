@@ -23,6 +23,7 @@ class HostAdapterCacheTest {
         sdkInt = HostAdapterCatalog.VERIFIED_SDK,
         is64Bit = true,
         splits = listOf("chrome"),
+        dexFingerprintSha256 = "42".repeat(32),
         chromeSplitLoadable = loadable,
     )
 

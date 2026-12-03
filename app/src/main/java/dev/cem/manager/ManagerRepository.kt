@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.SystemClock
+import dev.cem.probe.BuildConfig
 import dev.cem.contract.ExtensionInstallation
 import dev.cem.contract.CapabilityDecision
 import dev.cem.contract.CapabilityRecord
@@ -37,8 +38,13 @@ import dev.cem.runtime.pages.ExtensionPageRequest
 import dev.cem.runtime.pages.ExtensionPageHostPolicy
 import dev.cem.runtime.pages.ExtensionPageAvailabilityResult
 import dev.cem.runtime.pages.extensionPageManager
+import dev.cem.runtime.platform.UnavailableWorkerBackend
+import dev.cem.runtime.platform.WorkerPlatform
 import dev.cem.runtime.storage.LocalStorage
+import dev.cem.runtime.worker.InstalledWorkerSourceResolver
+import dev.cem.runtime.worker.WorkerBackends
 import dev.cem.runtime.worker.WorkerDispatchResult
+import dev.cem.runtime.worker.WorkerLimits
 import dev.cem.runtime.worker.WorkerEvent
 import java.io.File
 import java.io.IOException
@@ -134,9 +140,25 @@ internal class ManagerRepository private constructor(private val app: Context) {
     private val importSlot = Mutex()
     private val store by lazy { InstallationStore(Files.createDirectories(File(app.noBackupFilesDir, "extensions-v1").toPath()), limits) }
     private val storage by lazy { LocalStorage(Files.createDirectories(File(app.noBackupFilesDir, "local-storage-v1").toPath())) }
-    // Share the existing installation and storage owner. No production Chrome timing is verified.
+    private val workerSources by lazy { InstalledWorkerSourceResolver(store) }
+    // QuickJS remains opt-in until the isolated-process backend is wired. The default never runs
+    // untrusted extension code inside the process that owns every installation and grant.
     private val runtimeHolder = lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-        ExtensionRuntime(store, storage, verifiedTimings = emptySet())
+        val backend = if (BuildConfig.CEM_QUICKJS_WORKER) {
+            WorkerBackends.native(workerSources) ?: UnavailableWorkerBackend
+        } else {
+            UnavailableWorkerBackend
+        }
+        ExtensionRuntime(
+            store,
+            storage,
+            verifiedTimings = emptySet(),
+            platform = WorkerPlatform(
+                backend = backend,
+                sourcePreparer = workerSources.takeIf { BuildConfig.CEM_QUICKJS_WORKER },
+                limits = if (BuildConfig.CEM_QUICKJS_WORKER) WorkerLimits(maxWorkers = 4) else WorkerLimits(),
+            ),
+        )
     }
     private val runtime by runtimeHolder
     private val runtimeExecutionLock = Any()

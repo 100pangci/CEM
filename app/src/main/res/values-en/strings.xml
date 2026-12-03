@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">CEM Extension Manager</string>
-    <string name="app_phase">Phase 3.1 · Platform and host integration</string>
+    <string name="app_phase">Phase 3.2 · Extension page management</string>
     <string name="host_adapter_evidence">Adapter evidence: %1$s</string>
     <string name="host_binding_cache">Binding cache: %1$s</string>
     <string name="host_adapter_component">%1$s: %2$s</string>
@@ -14,6 +14,12 @@
     <string name="extension_permissions_optional">Declared optional permissions</string>
     <string name="extension_open_popup">Open popup</string>
     <string name="extension_open_options">Open options</string>
+    <string name="extension_pages_heading">Extension pages</string>
+    <string name="extension_page_popup_name">popup</string>
+    <string name="extension_page_options_name">options page</string>
+    <string name="extension_page_host_unavailable">The declared %1$s page cannot be opened in this build.</string>
+    <string name="extension_page_extension_disabled">The declared %1$s page cannot be opened while this extension is disabled.</string>
+    <string name="extension_pages_capabilities_note">When opened, pages run in a restricted local WebView. CEM does not inject chrome.* APIs, grant extension permissions, or connect pages to Chrome’s runtime.</string>
     <string name="store_auto_title">Chrome Web Store updates</string>
     <string name="store_auto_toggle">Automatically check and install eligible updates</string>
     <string name="store_auto_note">Off by default. If enabled, CEM checks signed store extensions daily on an unmetered connection. New permissions, sites, or script match scopes require manual confirmation.</string>

@@ -63,8 +63,8 @@ class InstallationSmoke : Instrumentation() {
             checkLocalInstall()
             log.appendLine("localSignedCrxPreviewCommitReloadTamper=PASSED")
             log.appendLine("localSignedCrxLocalizedDisplay=PASSED")
-            WorkerSmoke.run()
-            log.appendLine("quickJsWorkerIsolationPromiseTimerAndEvent=PASSED")
+            WorkerSmoke.run(targetContext.cacheDir.toPath())
+            log.appendLine("quickJsRuntimeSnapshotModuleAndEvent=PASSED")
             if (verifyPages) {
                 ExtensionPageSmoke.run(this)
                 log.appendLine("webViewFixturePopupOptionsHtmlCssAndJavaScript=PASSED")

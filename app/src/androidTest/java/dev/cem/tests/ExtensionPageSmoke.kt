@@ -57,9 +57,27 @@ internal object ExtensionPageSmoke {
                             }
                         }
                         check(rendered) { "Fixture ${kind.wireName} did not render its original HTML, CSS and JS" }
+                        if (kind == ExtensionPageKind.POPUP) {
+                            // The management owner revokes a page as soon as its installation is
+                            // disabled or its generation changes. The Android host must destroy
+                            // already-running page JavaScript, not merely block the next request.
+                            store.setEnabled(id, false)
+                            check(pages.revokeExtension(id) == 1)
+                            test.waitForIdleSync()
+                            var webViewDetached = false
+                            test.runOnMainSync {
+                                webViewDetached = findWebView(activity.window.decorView) == null
+                            }
+                            check(webViewDetached) { "Revoked popup WebView remained attached" }
+                        }
                     } finally {
                         test.runOnMainSync(activity::finish)
                         test.waitForIdleSync()
+                    }
+                    if (kind == ExtensionPageKind.POPUP) {
+                        // Re-enabling creates a new generation; the following options page must
+                        // start from that current installation rather than reuse the popup session.
+                        store.setEnabled(id, true)
                     }
                 }
             } finally {

@@ -30,6 +30,8 @@ internal data class ExecutionBatch(
     val storageAllowed: Boolean,
     val scripts: List<ExecutionScript>,
     val registeredMethods: List<String> = emptyList(),
+    val apiSurfaceJson: String = "{}",
+    val i18nSnapshotJson: String? = null,
     val deliveredEvents: List<String> = emptyList(),
 )
 
@@ -155,6 +157,10 @@ internal class RuntimeExecutionBridge(
                 ExecutionScript(source.path, source.text)
             }
             payloadBytes += metadata.manifestText.toByteArray(StandardCharsets.UTF_8).size
+            val apiSurfaceJson = metadata.apiSurface.toString()
+            val i18nSnapshotJson = metadata.i18nSnapshot?.toString()
+            payloadBytes += apiSurfaceJson.toByteArray(StandardCharsets.UTF_8).size
+            payloadBytes += i18nSnapshotJson?.toByteArray(StandardCharsets.UTF_8)?.size ?: 0
             if (payloadBytes > MAX_PHASE_BYTES) {
                 closeDocumentLocked(document)
                 throw RuntimeExecutionFailure("SCRIPT_TRANSFER_LIMIT")
@@ -183,6 +189,8 @@ internal class RuntimeExecutionBridge(
                 storageAllowed = metadata.storageAllowed,
                 scripts = scripts,
                 registeredMethods = metadata.registeredMethods.sorted(),
+                apiSurfaceJson = apiSurfaceJson,
+                i18nSnapshotJson = i18nSnapshotJson,
                 deliveredEvents = metadata.deliveredEvents.sorted(),
             )
         }

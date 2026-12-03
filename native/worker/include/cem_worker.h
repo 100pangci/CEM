@@ -38,6 +38,9 @@ struct Limits {
   uint64_t idle_callback_budget_millis = 1000u;
   size_t max_jobs_per_event = 4096u;
   size_t max_pending_events = 1u;
+  size_t max_modules = 128u;  // Includes the module worker entry point.
+  // Includes the entry script and every statically imported module.
+  size_t max_module_graph_bytes = 2u * 1024u * 1024u;
 };
 
 enum class EventOutcome : int {
@@ -65,6 +68,17 @@ class EventSink {
   virtual void OnExited(const std::string& reason) = 0;
 };
 
+class ModuleResolver {
+ public:
+  virtual ~ModuleResolver() = default;
+
+  // Resolves a canonical extension-relative resource path (for example,
+  // "scripts/helper.js"). Implementations must read only the launch's
+  // committed resource snapshot and must not perform blocking I/O.
+  virtual bool ResolveModule(const std::string& canonical_path,
+                             std::string* source) = 0;
+};
+
 class Engine {
  public:
   virtual ~Engine() = default;
@@ -84,12 +98,18 @@ class Engine {
 };
 
 // Returns nullptr and sets |error| for invalid source bytes, source name or
-// sink. Source must be strict UTF-8 and within |limits.max_source_bytes|.
-std::shared_ptr<Engine> CreateEngine(std::string source,
-                                     std::string source_name,
-                                     std::shared_ptr<EventSink> sink,
-                                     const Limits& limits,
-                                     std::string* error);
+// sink. Source must be strict UTF-8 and within |limits.max_source_bytes|. When
+// |is_module| is true, the source name must be a canonical package-relative path
+// and |module_resolver| must resolve only resources from the same committed
+// package snapshot.
+std::shared_ptr<Engine> CreateEngine(
+    std::string source,
+    std::string source_name,
+    std::shared_ptr<EventSink> sink,
+    const Limits& limits,
+    std::string* error,
+    bool is_module = false,
+    std::shared_ptr<ModuleResolver> module_resolver = nullptr);
 
 }  // namespace cem::worker
 

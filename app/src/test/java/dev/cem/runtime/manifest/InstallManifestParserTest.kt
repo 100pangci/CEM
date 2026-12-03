@@ -261,7 +261,7 @@ class InstallManifestParserTest {
         assertEquals("5.5.1", manifest.version.text)
         assertTrue(manifest.declaredContentScripts.isEmpty())
         assertTrue(manifest.executableContentScripts.isEmpty())
-        assertEquals(setOf("storage"), manifest.executablePermissions)
+        assertEquals(setOf("storage", "alarms"), manifest.executablePermissions)
 
         assertHas(manifest, "$.permissions[2]", ManifestSupport.UNSUPPORTED) // tabs
         assertHas(manifest, "$.permissions[9]", ManifestSupport.UNKNOWN) // chrome://favicon/

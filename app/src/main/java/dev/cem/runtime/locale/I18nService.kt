@@ -30,6 +30,10 @@ internal class I18nService(
         ): Boolean = size > MAX_CACHED_CATALOGS
     }
 
+    fun invalidate(installation: dev.cem.contract.InstallationRef) = synchronized(cacheLock) {
+        catalogs.keys.removeAll { it.installation == installation }
+    }
+
     fun getUILanguage(): String = LocaleTags.languageTag(uiLanguage)
 
     fun getAcceptLanguages(): List<String> = acceptLanguages.map(LocaleTags::languageTag)

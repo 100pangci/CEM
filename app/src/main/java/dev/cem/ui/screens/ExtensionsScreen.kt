@@ -603,6 +603,36 @@ private fun ExtensionCard(
                 values = extension.unavailablePermissions,
                 emptyText = "",
             )
+            if (extension.declaredPageKinds.isNotEmpty()) {
+                Text(
+                    text = stringResource(R.string.extension_pages_heading),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    text = stringResource(R.string.extension_pages_capabilities_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                for (kind in extension.declaredPageKinds.sortedBy { it.ordinal }) {
+                    if (kind in extension.pageKinds) continue
+                    val pageName = stringResource(when (kind) {
+                        ExtensionPageKind.POPUP -> R.string.extension_page_popup_name
+                        ExtensionPageKind.OPTIONS -> R.string.extension_page_options_name
+                    })
+                    Text(
+                        text = stringResource(
+                            if (extension.enabled) {
+                                R.string.extension_page_host_unavailable
+                            } else {
+                                R.string.extension_page_extension_disabled
+                            },
+                            pageName,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             if (extension.optionalPermissions.isNotEmpty()) TagSection(
                 title = stringResource(R.string.extension_permissions_optional),
                 values = extension.optionalPermissions,

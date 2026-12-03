@@ -25,6 +25,7 @@ class HostAdapterResolverTest {
         sdkInt = sdkInt,
         is64Bit = is64Bit,
         splitNames = splits,
+        dexFingerprintSha256 = "42".repeat(32),
         chromeSplitLoadable = false,
     )
 
@@ -112,6 +113,39 @@ class HostAdapterResolverTest {
             .resolve(chromeSplitLoadable = true)
         assertEquals(ResolutionError.SDK_MISMATCH, sdkMismatch.error)
         assertEquals(AdapterState.SUPPORTED, sdkMismatch.states.menu)
+    }
+
+    @Test
+    fun dexContentIsPartOfTheCacheIdentity() {
+        var current = observation()
+        val resolver = HostAdapterResolver(ChromeBuildReader { current })
+
+        val first = resolver.resolve(chromeSplitLoadable = true)
+        val second = resolver.resolve(chromeSplitLoadable = true)
+        assertEquals(CacheState.MISS, first.cache)
+        assertEquals(CacheState.HIT, second.cache)
+
+        current = current.copy(dexFingerprintSha256 = "43".repeat(32))
+        val changedContent = resolver.resolve(chromeSplitLoadable = true)
+        assertEquals(CacheState.MISS, changedContent.cache)
+        assertEquals(first.states, changedContent.states)
+        assertEquals(first.evidence, changedContent.evidence)
+    }
+
+    @Test
+    fun missingDexFingerprintBypassesCacheAndKeepsResolutionAxesIndependent() {
+        val resolver = HostAdapterResolver(
+            ChromeBuildReader { observation().copy(dexFingerprintSha256 = null) },
+        )
+        val first = resolver.resolve(chromeSplitLoadable = true)
+        val second = resolver.resolve(chromeSplitLoadable = true)
+
+        assertEquals(CacheState.BYPASS, first.cache)
+        assertEquals(CacheState.BYPASS, second.cache)
+        assertEquals(AdapterState.SUPPORTED, first.states.host)
+        assertEquals(AdapterState.SUPPORTED, first.states.menu)
+        assertEquals(ExecutionState.GATED, first.states.execution)
+        assertEquals(AdapterEvidence.AUDITED, first.evidence)
     }
 
     @Test

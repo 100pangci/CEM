@@ -4,27 +4,10 @@ import dev.cem.runtime.action.ActionService
 import dev.cem.runtime.alarms.AlarmsService
 import dev.cem.runtime.contextmenus.ContextMenusService
 import dev.cem.runtime.locale.I18nService
+import dev.cem.runtime.storage.StorageArea
 import dev.cem.runtime.storage.StorageService
 
-/**
- * Drop-in route module for the owner of `ExtensionRuntime`.
- *
- * Insertion contract:
- * 1. `ExtensionRuntime`'s private endpoint type implements [ExtensionApiCaller]
- *    (`scope`, `manifestJson`, `storagePartition`, `trustedContext`,
- *    `hasExtensionResource`, and optionally a verified `extensionResourceBase`).
- * 2. Type the dispatcher as `ApiDispatcher<ExtensionApiCaller>` and replace the inline
- *    `storage.local.*` routes with [routes]; do not register both.
- * 3. Map [ApiResult.StorageChanged.areaName] to the `storage.onChanged` area argument, and deliver
- *    `session` events only to endpoints where
- *    `StorageService.allows(SESSION, partition, endpoint.trustedContext)` is true.
- * 4. Catch [ApiFailureException] and return its `code` in the existing error envelope before the
- *    generic `IllegalArgumentException` -> `INVALID_ARGUMENTS` mapping.
- * 5. Call [AlarmsService.poll] from a bounded host scheduler and deliver `alarms.onAlarm` to live
- *    endpoints in the matching [dev.cem.runtime.storage.StoragePartition]; call the services'
- *    `clearExtension`/`purgeExtension` lifecycle hooks when an installation is replaced,
- *    disabled or uninstalled.
- */
+/** Domain services and context restrictions shared by the authoritative ExtensionRuntime. */
 internal class RuntimeApiModule(
     val storage: StorageService,
     val platformInfo: PlatformInfo = PlatformInfo.detect(),
@@ -42,5 +25,17 @@ internal class RuntimeApiModule(
         addAll(contextMenusApiRoutes(contextMenus))
     }
 
+    /** Content script access does not inherit trusted extension-page or worker authority. */
+    fun contextAllows(caller: ExtensionApiCaller, method: String): Boolean = when {
+        method == "storage.session.setAccessLevel" -> caller.trustedContext
+        method.startsWith("storage.session.") -> storage.allows(StorageArea.SESSION, caller.storagePartition, caller.trustedContext)
+        method.substringBefore('.') in trustedNamespaces -> caller.trustedContext
+        else -> true
+    }
+
     fun registeredMethods(): Set<String> = routes().mapTo(linkedSetOf()) { it.method }
+
+    private companion object {
+        val trustedNamespaces = setOf("action", "alarms", "contextMenus")
+    }
 }

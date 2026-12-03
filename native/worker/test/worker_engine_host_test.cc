@@ -15,6 +15,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -25,6 +26,7 @@ using cem::worker::Engine;
 using cem::worker::EventOutcome;
 using cem::worker::EventSink;
 using cem::worker::Limits;
+using cem::worker::ModuleResolver;
 
 int g_failures = 0;
 
@@ -157,6 +159,25 @@ class Recorder final : public EventSink {
   std::function<void(int64_t)> on_settle_;
 };
 
+class TestModuleResolver final : public ModuleResolver {
+ public:
+  bool ResolveModule(const std::string& canonical_path,
+                     std::string* source) override {
+    calls.push_back(canonical_path);
+    if (delay_millis > 0) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(delay_millis));
+    }
+    const auto found = sources.find(canonical_path);
+    if (found == sources.end()) return false;
+    *source = found->second;
+    return true;
+  }
+
+  std::unordered_map<std::string, std::string> sources;
+  std::vector<std::string> calls;
+  int delay_millis = 0;
+};
+
 struct Session {
   std::shared_ptr<Recorder> sink = std::make_shared<Recorder>();
   std::shared_ptr<Engine> engine;
@@ -165,17 +186,27 @@ struct Session {
 bool Create(Session* session,
             const std::string& source,
             const Limits& limits,
-            std::string* error) {
-  session->engine = cem::worker::CreateEngine(source, "worker.js", session->sink,
-                                              limits, error);
+            std::string* error,
+            bool is_module = false,
+            std::shared_ptr<ModuleResolver> module_resolver = nullptr,
+            const std::string& source_name = "worker.js") {
+  session->engine = cem::worker::CreateEngine(source, source_name, session->sink,
+                                              limits, error, is_module,
+                                              std::move(module_resolver));
   return session->engine != nullptr;
 }
 
 bool CreateAndStart(Session* session,
                     const std::string& source,
                     const Limits& limits,
-                    std::string* error) {
-  if (!Create(session, source, limits, error)) return false;
+                    std::string* error,
+                    bool is_module = false,
+                    std::shared_ptr<ModuleResolver> module_resolver = nullptr,
+                    const std::string& source_name = "worker.js") {
+  if (!Create(session, source, limits, error, is_module,
+              std::move(module_resolver), source_name)) {
+    return false;
+  }
   session->engine->Start();
   return true;
 }
@@ -558,6 +589,119 @@ void TestIdleTimerRunsBetweenEvents() {
   Shutdown(&session);
 }
 
+void TestStaticModuleGraph() {
+  Limits limits = FastLimits();
+  auto resolver = std::make_shared<TestModuleResolver>();
+  resolver->sources["scripts/lib/register.js"] = R"JS(
+    import { expected } from '../expected.js';
+    export function install() {
+      self.addEventListener('ping', function (event) {
+        if (event.data !== expected) throw new Error('bad imported value');
+      });
+    }
+  )JS";
+  resolver->sources["scripts/expected.js"] =
+      "export const expected = 'hello';";
+  Session session;
+  std::string error;
+  REQUIRE(CreateAndStart(&session,
+                         "import { install } from './lib/register.js'; await Promise.resolve(); install();",
+                         limits, &error, true, resolver, "scripts/worker.js"));
+  REQUIRE(session.sink->WaitStarted(3000));
+  REQUIRE(resolver->calls.size() == 2);
+  REQUIRE(session.engine->Deliver(28, "ping", "hello") == DeliverStatus::kAccepted);
+  REQUIRE(session.sink->WaitSettled(28, 3000));
+  REQUIRE(session.sink->Find(28)->outcome == EventOutcome::kCompleted);
+  Shutdown(&session);
+}
+
+void TestModulePathCannotEscapePackage() {
+  Limits limits = FastLimits();
+  auto resolver = std::make_shared<TestModuleResolver>();
+  Session session;
+  std::string error;
+  REQUIRE(CreateAndStart(&session, "import '../../outside.js';", limits, &error,
+                         true, resolver, "scripts/worker.js"));
+  REQUIRE(session.sink->WaitStartFailed(3000));
+  REQUIRE(session.sink->start_failure().find("package") != std::string::npos);
+  REQUIRE(resolver->calls.empty());
+  session.engine->Terminate();
+}
+
+void TestModuleCountBudget() {
+  Limits limits = FastLimits();
+  limits.max_modules = 2;
+  auto resolver = std::make_shared<TestModuleResolver>();
+  resolver->sources["a.js"] = "export const a = 1;";
+  resolver->sources["b.js"] = "export const b = 2;";
+  Session session;
+  std::string error;
+  REQUIRE(CreateAndStart(&session,
+                         "import './a.js'; import './b.js';", limits, &error,
+                         true, resolver));
+  REQUIRE(session.sink->WaitStartFailed(3000));
+  REQUIRE(session.sink->start_failure().find("module count budget") !=
+          std::string::npos);
+  REQUIRE(resolver->calls.size() == 1);
+  session.engine->Terminate();
+}
+
+void TestModuleGraphByteBudget() {
+  Limits limits = FastLimits();
+  limits.max_module_graph_bytes = 96;
+  auto resolver = std::make_shared<TestModuleResolver>();
+  resolver->sources["large.js"] =
+      "export const text = '" + std::string(96, 'x') + "';";
+  Session session;
+  std::string error;
+  REQUIRE(CreateAndStart(&session, "import './large.js';", limits, &error,
+                         true, resolver));
+  REQUIRE(session.sink->WaitStartFailed(3000));
+  REQUIRE(session.sink->start_failure().find("module graph byte budget") !=
+          std::string::npos);
+  session.engine->Terminate();
+}
+
+void TestModuleResolutionUsesStartupBudget() {
+  Limits limits = FastLimits();
+  limits.start_budget_millis = 100;
+  auto resolver = std::make_shared<TestModuleResolver>();
+  resolver->sources["delayed.js"] = "export const ready = true;";
+  resolver->delay_millis = 150;
+  Session session;
+  std::string error;
+  REQUIRE(CreateAndStart(&session, "import './delayed.js';", limits, &error,
+                         true, resolver));
+  REQUIRE(session.sink->WaitStartFailed(3000));
+  REQUIRE(session.sink->start_failure().find("startup budget exceeded") !=
+          std::string::npos);
+  REQUIRE(resolver->calls.size() == 1);
+  session.engine->Terminate();
+}
+
+void TestDynamicImportIsRejected() {
+  Limits limits = FastLimits();
+  auto resolver = std::make_shared<TestModuleResolver>();
+  resolver->sources["later.js"] = "export const value = 1;";
+  Session session;
+  std::string error;
+  REQUIRE(CreateAndStart(&session, R"JS(
+    self.addEventListener('dynamic', function () {
+      return import('./later.js');
+    });
+  )JS", limits, &error, true, resolver));
+  REQUIRE(session.sink->WaitStarted(3000));
+  REQUIRE(session.engine->Deliver(29, "dynamic", "") == DeliverStatus::kAccepted);
+  REQUIRE(session.sink->WaitSettled(29, 3000));
+  const Settle* settle = session.sink->Find(29);
+  REQUIRE(settle != nullptr);
+  REQUIRE(settle->outcome == EventOutcome::kRetryable);
+  REQUIRE(settle->reason.find("dynamic import is unsupported") !=
+          std::string::npos);
+  REQUIRE(resolver->calls.empty());
+  Shutdown(&session);
+}
+
 void TestConsoleIsBounded() {
   Limits limits = FastLimits();
   Session session;
@@ -612,6 +756,16 @@ void TestWorkerHardCapsCannotBeRaised() {
 
   limits = FastLimits();
   limits.max_pending_events = 2;
+  REQUIRE(!Create(&session, "", limits, &error));
+  REQUIRE(error.find("hard production caps") != std::string::npos);
+
+  limits = FastLimits();
+  limits.max_modules = 128 + 1;
+  REQUIRE(!Create(&session, "", limits, &error));
+  REQUIRE(error.find("hard production caps") != std::string::npos);
+
+  limits = FastLimits();
+  limits.max_module_graph_bytes = 2u * 1024u * 1024u + 1u;
   REQUIRE(!Create(&session, "", limits, &error));
   REQUIRE(error.find("hard production caps") != std::string::npos);
 }
@@ -675,6 +829,12 @@ int main() {
       {"unicode_payload", TestUnicodePayload},
       {"idle_timer_rate_limit", TestIdleTimerRateLimit},
       {"idle_timer_runs_between_events", TestIdleTimerRunsBetweenEvents},
+      {"static_module_graph", TestStaticModuleGraph},
+      {"module_path_cannot_escape_package", TestModulePathCannotEscapePackage},
+      {"module_count_budget", TestModuleCountBudget},
+      {"module_graph_byte_budget", TestModuleGraphByteBudget},
+      {"module_resolution_uses_startup_budget", TestModuleResolutionUsesStartupBudget},
+      {"dynamic_import_is_rejected", TestDynamicImportIsRejected},
       {"console_is_bounded", TestConsoleIsBounded},
       {"memory_limit", TestMemoryLimit},
       {"hard_caps_cannot_be_raised", TestWorkerHardCapsCannotBeRaised},

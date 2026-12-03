@@ -7,6 +7,7 @@ import dev.cem.runtime.install.InstallLimits
 import dev.cem.runtime.install.InstallPaths
 import dev.cem.runtime.install.InstalledExtension
 import dev.cem.runtime.worker.ScheduledTask
+import dev.cem.runtime.worker.WorkerSnapshotPreparer
 import dev.cem.runtime.worker.WorkerBackend
 import dev.cem.runtime.worker.WorkerClock
 import dev.cem.runtime.worker.WorkerDispatchRejection
@@ -15,6 +16,7 @@ import dev.cem.runtime.worker.WorkerEvent
 import dev.cem.runtime.worker.WorkerInstance
 import dev.cem.runtime.worker.WorkerLaunch
 import dev.cem.runtime.worker.WorkerListener
+import dev.cem.runtime.worker.WorkerLimits
 import dev.cem.runtime.worker.WorkerManager
 import dev.cem.runtime.worker.WorkerRegistration
 import dev.cem.runtime.worker.WorkerRegistrationRejection
@@ -45,10 +47,12 @@ internal class WorkerPlatform(
     clock: WorkerClock = SteadyWorkerClock,
     private val scheduler: WorkerScheduler = ExecutorWorkerScheduler(),
     private val resolver: (InstalledExtension) -> String? = BackgroundWorkerResolver::resolve,
+    private val sourcePreparer: WorkerSnapshotPreparer? = null,
     val nowMillis: () -> Long = System::currentTimeMillis,
+    limits: WorkerLimits = WorkerLimits(),
 ) : AutoCloseable {
-    private val manager = WorkerManager(backend, clock, scheduler)
-    private var closed = false
+    private val manager = WorkerManager(backend, clock, scheduler, limits)
+    @Volatile private var closed = false
 
     /** Resolves the trusted, normalized service-worker path from the committed revision. */
     @Synchronized
@@ -106,6 +110,22 @@ internal class WorkerPlatform(
         if (closed) return null
         return manager.snapshot(installation, profile)
     }
+
+    fun requiresSourcePreparation(): Boolean = sourcePreparer != null
+
+    /** Snapshot reads happen before the manager monitor and native engine thread are entered. */
+    fun prepare(extension: InstalledExtension): Boolean =
+        !closed && (sourcePreparer?.prepare(extension) ?: true)
+
+    @Synchronized
+    fun invalidateExtension(extensionId: String) {
+        sourcePreparer?.invalidateExtension(extensionId)
+    }
+
+    /** Uses the same bounded timer thread; callbacks never execute under the platform monitor. */
+    @Synchronized
+    fun schedule(delayMillis: Long, action: () -> Unit): ScheduledTask? =
+        if (closed) null else scheduler.schedule(delayMillis, action)
 
     @Synchronized
     override fun close() {
@@ -192,7 +212,7 @@ internal class ExecutorWorkerScheduler(
  * trusted metadata for the worker backend; it is never accepted from extension payloads.
  */
 internal object BackgroundWorkerResolver {
-    private const val MAX_ENTRY_POINT_CHARS = 1_024
+    private const val MAX_ENTRY_POINT_CHARS = 128
 
     fun resolve(extension: InstalledExtension): String? {
         val compatibility = extension.compatibility ?: return null

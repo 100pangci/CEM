@@ -20,6 +20,7 @@ val isolatedSmoke = providers.gradleProperty("cemIsolatedSmoke").orElse("false")
 require(!isolatedSmoke || (hostLabToken.isEmpty() && cdpLab == "false")) {
     "cemIsolatedSmoke cannot enable Chrome host labs"
 }
+val quickJsWorker = providers.gradleProperty("cemQuickJsWorker").orElse("false").get().toBooleanStrict()
 
 val cemSigningPropertiesFile = File(System.getProperty("user.home"), ".config/cem/signing.properties")
 val cemSigningProperties = Properties().apply {
@@ -65,10 +66,12 @@ android {
             if (usePersistentCemSigning) signingConfig = signingConfigs.getByName("cemDevelopment")
             buildConfigField("String", "HOST_LAB_TOKEN", "\"$hostLabToken\"")
             buildConfigField("boolean", "CDP_LAB", cdpLab)
+            buildConfigField("boolean", "CEM_QUICKJS_WORKER", quickJsWorker.toString())
         }
         release {
             buildConfigField("String", "HOST_LAB_TOKEN", "\"\"")
             buildConfigField("boolean", "CDP_LAB", "false")
+            buildConfigField("boolean", "CEM_QUICKJS_WORKER", "false")
         }
         if (isolatedSmoke) {
             create("deviceSmoke") {

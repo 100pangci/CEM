@@ -13,8 +13,10 @@ internal class MessageService(
     private val isAuthorized: (ExecutionScope) -> Boolean,
 ) {
     class Endpoint internal constructor(internal val scope: ExecutionScope, internal val profilePartition: UUID)
-    class Request internal constructor()
-    class Port internal constructor()
+    // Value handles avoid a separate token table that could outlive detached peers. Entrypoints
+    // still require membership of the original delivery or link; a token alone grants nothing.
+    data class Request internal constructor(val token: String = UUID.randomUUID().toString())
+    data class Port internal constructor(val token: String = UUID.randomUUID().toString())
 
     data class Sender(val extensionId: String, val frameId: String, val documentId: String)
 
@@ -216,7 +218,7 @@ internal class MessageService(
         pending.remove(request)
         if (json == null) {
             for (target in call.waiting) {
-                peers[target]?.messages?.removeAll { (it.delivery as? Delivery.Message)?.request === request }
+                peers[target]?.messages?.removeAll { (it.delivery as? Delivery.Message)?.request == request }
             }
         }
         peers[call.origin]?.messages?.addLast(Envelope(Delivery.Response(request, json, error)))

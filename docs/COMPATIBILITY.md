@@ -2,6 +2,21 @@
 
 术语：**通过**须附对应运行环境；**未验证**表示没有对应环境证据；**未实现**表示没有对外实现；**非目标**不做兼容承诺。源码声明不进入“通过”栏。
 
+## Phase 3.2 · Runtime 集成状态（2026-12-03）
+
+| 能力 | 当前状态 | 证据与边界 |
+|---|---|---|
+| 正式 Runtime API | JVM 回归通过；Chrome Host 未接通 | `ExtensionRuntime` 使用单一 `RuntimeApiModule` 路由集合，覆盖 Storage、Runtime、I18n、Action、Alarms、ContextMenus；按安装授权、generation 和 Context 分发。`testDebugUnitTest` 共 589 项，0 失败、0 错误、6 跳过。 |
+| Storage / I18n / Action / Alarms / ContextMenus 生命周期 | JVM 回归通过 | 安装代际替换、禁用、撤权和卸载路径进行缓存/服务清理；`storage.session` 按可信 Context 与 access level 限制。Alarms 仅有进程内调度，跨进程持久化未实现。 |
+| Message / Port / 事件投递 | Runtime 内部实现，Chrome Host RPC 未接全 | endpoint、请求/Port token 和队列有界，并随安装代际撤销；Host 尚未完整调用这些入口或将所有事件交给扩展 JS。 |
+| Popup / Options | 隔离 WebView fixture smoke 通过；生产页面能力保持关闭 | 真机 fixture 的 HTML/CSS/JavaScript 与页面生命周期 smoke 通过；没有已验证的扩展 Origin 或页面 RPC，不能据此声称真实扩展页面可用。 |
+| QuickJS 静态模块 Worker | 实验性 Debug opt-in，生产不可用 | CTest 2/2、JVM 回归通过；隔离 ARM64 真机 instrumentation 通过从安装快照经 `ExtensionRuntime` 执行静态模块事件。Worker 仍在 CEM 同一 OS 进程，且没有 `chrome.*`、fetch 或独立进程隔离；不代表第三方扩展可用。 |
+| Adaptive Host DEX cache key | JVM 回归通过 | base/split APK DEX 内容指纹参与缓存键；摘要失败时绕过缓存。不能替代对新 Chrome 构建的宿主、菜单和执行能力分别验收。 |
+| 普通 Chrome 标签执行 | 未验证，生产 gate 关闭 | 尚无普通 Tab → Profile/WebContents/Target/Frame/Document/ExecutionContext 的可信绑定。 |
+| Chrome DNR 网络后端 | 未实现 | 没有 Play Chrome Network Service/URLLoaderFactory 请求入口；独立规则引擎不代表 Chrome 网络拦截。 |
+
+Phase 3.2 的设备基线、源码范围、Native 证据和明确阻塞见[集成记录](evidence/phase32-runtime-integration.md)。
+
 ## Phase 3.0 · 平台与 Chrome 宿主
 
 | 能力 | 独立模块与可信测试 Host | Android Chrome |

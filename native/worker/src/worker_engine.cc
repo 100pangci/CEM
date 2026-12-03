@@ -2,8 +2,10 @@
 //
 // Security posture:
 // - one JSRuntime/JContext per worker, one dedicated std::thread, no sharing;
-// - no filesystem, network, Android, JNI, module loader, std/os or host binding;
-// - fixed heap/stack/source/event/job/timer/console budgets enforced here;
+// - no filesystem, network, Android, JNI or arbitrary host object bindings;
+// - MV3 module workers may resolve bounded static imports only from the
+//   launch's committed package snapshot;
+// - fixed heap/stack/source/event/module/job/timer/console budgets enforced here;
 // - every callback and script entry point is interruptible by Terminate().
 //
 // This file is deliberately independent from the JNI adapter so the same core
@@ -21,6 +23,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 
@@ -40,6 +43,8 @@ constexpr uint64_t kHardEventBudgetMillis = 8000u;
 constexpr uint64_t kHardIdleBudgetMillis = 1000u;
 constexpr size_t kHardMaxJobsPerEvent = 4096u;
 constexpr size_t kHardMaxPendingEvents = 1u;
+constexpr size_t kHardMaxModules = 128u;
+constexpr size_t kHardMaxModuleGraphBytes = 2u * 1024u * 1024u;
 constexpr size_t kHardMaxIdleWorkPerSecond = 16384u;
 
 constexpr char kPrelude[] = R"CEMJS((function () {
@@ -314,17 +319,92 @@ struct PendingEvent {
   std::string payload;
 };
 
+bool IsSafeModulePathText(std::string_view path) {
+  if (path.empty() || path.size() > kHardMaxSourceNameBytes) return false;
+  for (const unsigned char byte : path) {
+    if (byte < 0x21 || byte > 0x7E || byte == '\\' || byte == '%' ||
+        byte == '?' || byte == '#' || byte == ':') {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool IsCanonicalModulePath(std::string_view path) {
+  if (!IsSafeModulePathText(path) || path.front() == '/' || path.back() == '/') {
+    return false;
+  }
+  size_t segment_start = 0;
+  while (segment_start < path.size()) {
+    const size_t separator = path.find('/', segment_start);
+    const size_t end = separator == std::string_view::npos ? path.size() : separator;
+    const std::string_view segment = path.substr(segment_start, end - segment_start);
+    if (segment.empty() || segment == "." || segment == "..") return false;
+    if (separator == std::string_view::npos) break;
+    segment_start = separator + 1;
+  }
+  return true;
+}
+
+bool NormalizeModulePath(std::string_view base_path,
+                         std::string_view specifier,
+                         std::string* normalized) {
+  if (!IsCanonicalModulePath(base_path) || !IsSafeModulePathText(specifier) ||
+      specifier.back() == '/' ||
+      !(specifier.substr(0, 2) == "./" || specifier.substr(0, 3) == "../")) {
+    return false;
+  }
+
+  const size_t base_separator = base_path.rfind('/');
+  std::string result = base_separator == std::string_view::npos
+                           ? std::string()
+                           : std::string(base_path.substr(0, base_separator));
+  size_t segment_start = 0;
+  while (segment_start < specifier.size()) {
+    const size_t separator = specifier.find('/', segment_start);
+    const size_t end = separator == std::string_view::npos ? specifier.size() : separator;
+    const std::string_view segment = specifier.substr(segment_start, end - segment_start);
+    if (segment.empty()) return false;
+    if (segment == ".") {
+      // Relative imports use a leading dot segment; interior dot segments are
+      // normalized like extension resource URLs.
+    } else if (segment == "..") {
+      if (result.empty()) return false;
+      const size_t parent_separator = result.rfind('/');
+      if (parent_separator == std::string::npos) {
+        result.clear();
+      } else {
+        result.resize(parent_separator);
+      }
+    } else {
+      if (!result.empty()) result.push_back('/');
+      result.append(segment.data(), segment.size());
+    }
+    if (separator == std::string_view::npos) break;
+    segment_start = separator + 1;
+  }
+  if (!IsCanonicalModulePath(result)) return false;
+  *normalized = std::move(result);
+  return true;
+}
+
 class EngineImpl final : public Engine,
                          public std::enable_shared_from_this<EngineImpl> {
  public:
   EngineImpl(std::string source,
              std::string source_name,
              std::shared_ptr<EventSink> sink,
-             Limits limits)
+             Limits limits,
+             bool is_module,
+             std::shared_ptr<ModuleResolver> module_resolver)
       : source_(std::move(source)),
         source_name_(std::move(source_name)),
         sink_(std::move(sink)),
-        limits_(limits) {}
+        limits_(limits),
+        is_module_(is_module),
+        module_resolver_(std::move(module_resolver)),
+        module_count_(is_module ? 1u : 0u),
+        module_graph_bytes_loaded_(source_.size()) {}
 
   ~EngineImpl() override {
     Terminate();
@@ -448,6 +528,139 @@ class EngineImpl final : public Engine,
     finished_ = true;
   }
 
+  static char* NormalizeModule(JSContext* context,
+                               const char* base_name,
+                               const char* module_name,
+                               void* opaque) {
+    auto* engine = static_cast<EngineImpl*>(opaque);
+    if (base_name == nullptr || module_name == nullptr) {
+      JS_ThrowTypeError(context, "invalid module specifier");
+      return nullptr;
+    }
+    try {
+      std::string normalized;
+      if (!NormalizeModulePath(base_name, module_name, &normalized)) {
+        JS_ThrowTypeError(context,
+                          "module specifier must stay inside the package");
+        return nullptr;
+      }
+      char* result = static_cast<char*>(js_malloc(context, normalized.size() + 1));
+      if (result == nullptr) return nullptr;
+      std::copy(normalized.begin(), normalized.end(), result);
+      result[normalized.size()] = '\0';
+      return result;
+    } catch (...) {
+      JS_ThrowOutOfMemory(context);
+      return nullptr;
+    }
+  }
+
+  static JSModuleDef* LoadModule(JSContext* context,
+                                 const char* module_name,
+                                 void* opaque,
+                                 JSValueConst attributes) {
+    auto* engine = static_cast<EngineImpl*>(opaque);
+    if (EngineImpl::CheckImportAttributes(context, engine, attributes) < 0) {
+      return nullptr;
+    }
+    return engine->ResolveModule(context, module_name);
+  }
+
+  static int CheckImportAttributes(JSContext* context,
+                                   void* /*opaque*/,
+                                   JSValueConst attributes) {
+    if (JS_IsUndefined(attributes)) return 0;
+    if (!JS_IsObject(attributes)) {
+      JS_ThrowTypeError(context, "module import attributes are unsupported");
+      return -1;
+    }
+    JSPropertyEnum* properties = nullptr;
+    uint32_t property_count = 0;
+    if (JS_GetOwnPropertyNames(context, &properties, &property_count, attributes,
+                               JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) < 0) {
+      return -1;
+    }
+    JS_FreePropertyEnum(context, properties, property_count);
+    if (property_count != 0) {
+      JS_ThrowTypeError(context, "module import attributes are unsupported");
+      return -1;
+    }
+    return 0;
+  }
+
+  static void RejectDynamicImport(JSContext* context,
+                                  const char* /*base_name*/,
+                                  const char* /*module_name*/,
+                                  JSValue token,
+                                  JSValueConst /*attributes*/,
+                                  void* /*opaque*/) {
+    JS_ThrowTypeError(context, "dynamic import is unsupported in workers");
+    JSValue exception = JS_GetException(context);
+    if (JS_FinishDynamicImport(context, token, JS_EXCEPTION, exception) < 0) {
+      JSValue pending = JS_GetException(context);
+      JS_FreeValue(context, pending);
+    }
+  }
+
+  JSModuleDef* ResolveModule(JSContext* context, const char* module_name) {
+    if (module_name == nullptr ||
+        !IsCanonicalModulePath(module_name) || module_resolver_ == nullptr) {
+      JS_ThrowReferenceError(context, "module resource is unavailable");
+      return nullptr;
+    }
+    if (module_count_ >= limits_.max_modules) {
+      JS_ThrowRangeError(context, "module count budget exceeded");
+      return nullptr;
+    }
+    ++module_count_;
+
+    std::string source;
+    bool resolved = false;
+    try {
+      resolved = module_resolver_->ResolveModule(module_name, &source);
+    } catch (...) {
+      JS_ThrowInternalError(context, "module resolver failed");
+      return nullptr;
+    }
+    if (stop_requested_.load(std::memory_order_relaxed)) {
+      interrupt_cause_.store(static_cast<int>(InterruptCause::kStop),
+                             std::memory_order_relaxed);
+      JS_ThrowTypeError(context, "worker stopped during module resolution");
+      return nullptr;
+    }
+    const int64_t deadline = deadline_millis_.load(std::memory_order_relaxed);
+    if (deadline >= 0 && NowMillis() >= deadline) {
+      interrupt_cause_.store(static_cast<int>(InterruptCause::kBudget),
+                             std::memory_order_relaxed);
+      JS_ThrowRangeError(context, "startup budget exceeded during module resolution");
+      return nullptr;
+    }
+    if (!resolved) {
+      JS_ThrowReferenceError(context, "module resource is unavailable");
+      return nullptr;
+    }
+    if (!IsValidUtf8(source)) {
+      JS_ThrowTypeError(context, "module source is not valid UTF-8");
+      return nullptr;
+    }
+    if (module_graph_bytes_loaded_ > limits_.max_module_graph_bytes ||
+        source.size() > limits_.max_module_graph_bytes - module_graph_bytes_loaded_) {
+      JS_ThrowRangeError(context, "module graph byte budget exceeded");
+      return nullptr;
+    }
+    module_graph_bytes_loaded_ += source.size();
+
+    JSValue compiled = JS_Eval(context, source.data(), source.size(), module_name,
+                               JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    if (JS_IsException(compiled)) return nullptr;
+    if (!JS_IsModule(compiled)) {
+      JS_FreeValue(context, compiled);
+      JS_ThrowTypeError(context, "module compilation returned invalid data");
+      return nullptr;
+    }
+    return static_cast<JSModuleDef*>(JS_VALUE_GET_PTR(compiled));
+  }
+
   void RunInner() {
     if (stop_requested_.load(std::memory_order_relaxed)) {
       ReportEarlyExit();
@@ -457,6 +670,12 @@ class EngineImpl final : public Engine,
     if (runtime_ == nullptr) {
       ReportFatal("runtime allocation failed");
       return;
+    }
+    if (is_module_) {
+      JS_SetModuleLoaderFunc2(runtime_, &EngineImpl::NormalizeModule,
+                              &EngineImpl::LoadModule,
+                              &EngineImpl::CheckImportAttributes, this);
+      JS_SetDynamicImportFunc(runtime_, &EngineImpl::RejectDynamicImport, this);
     }
     JS_SetMemoryLimit(runtime_, limits_.memory_limit_bytes);
     JS_SetMaxStackSize(runtime_, limits_.stack_limit_bytes);
@@ -482,22 +701,21 @@ class EngineImpl final : public Engine,
     const int64_t start_deadline = NowMillis() + static_cast<int64_t>(limits_.start_budget_millis);
     SetDeadline(start_deadline);
     JS_UpdateStackTop(runtime_);
+    const int eval_flags = is_module_ ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL;
     JSValue evaluated = JS_Eval(context_, source_.data(), source_.size(),
-                                source_name_.c_str(), JS_EVAL_TYPE_GLOBAL);
+                                source_name_.c_str(), eval_flags);
     const bool eval_exception = JS_IsException(evaluated);
     std::string eval_reason;
-    if (eval_exception) {
-      eval_reason = TakeException(context_);
-    } else {
-      JS_FreeValue(context_, evaluated);
-    }
-    ClearDeadline();
+    if (eval_exception) eval_reason = TakeException(context_);
 
     if (stop_requested_.load(std::memory_order_relaxed)) {
+      if (!eval_exception) JS_FreeValue(context_, evaluated);
+      ClearDeadline();
       ReportEarlyExit();
       return;
     }
     if (eval_exception) {
+      ClearDeadline();
       if (interrupt_cause_.load(std::memory_order_relaxed) ==
           static_cast<int>(InterruptCause::kBudget)) {
         eval_reason = "startup budget exceeded";
@@ -505,6 +723,31 @@ class EngineImpl final : public Engine,
       ReportFatal("script error: " + eval_reason);
       return;
     }
+
+    if (is_module_ && JS_IsPromise(evaluated)) {
+      const Outcome module_outcome = AwaitPromise(evaluated, start_deadline);
+      JS_FreeValue(context_, evaluated);
+      if (stop_requested_.load(std::memory_order_relaxed) || module_outcome.interrupted) {
+        ClearDeadline();
+        ReportEarlyExit();
+        return;
+      }
+      if (module_outcome.kind != EventOutcome::kCompleted) {
+        ClearDeadline();
+        if (NowMillis() >= start_deadline ||
+            module_outcome.reason == "event budget exceeded") {
+          ReportFatal("startup budget exceeded");
+        } else if (module_outcome.reason == "microtask budget exceeded") {
+          ReportFatal("startup microtask budget exceeded");
+        } else {
+          ReportFatal("startup module evaluation failed: " + module_outcome.reason);
+        }
+        return;
+      }
+    } else {
+      JS_FreeValue(context_, evaluated);
+    }
+    ClearDeadline();
 
     size_t jobs = 0;
     JobStatus startup_jobs = RunJobs(start_deadline, &jobs, limits_.max_jobs_per_event);
@@ -1062,6 +1305,10 @@ class EngineImpl final : public Engine,
   const std::string source_name_;
   const std::shared_ptr<EventSink> sink_;
   const Limits limits_;
+  const bool is_module_;
+  const std::shared_ptr<ModuleResolver> module_resolver_;
+  size_t module_count_ = 0;
+  size_t module_graph_bytes_loaded_ = 0;
 
   std::mutex mutex_;
   std::condition_variable condition_;
@@ -1087,11 +1334,14 @@ class EngineImpl final : public Engine,
 
 }  // namespace
 
-std::shared_ptr<Engine> CreateEngine(std::string source,
-                                     std::string source_name,
-                                     std::shared_ptr<EventSink> sink,
-                                     const Limits& limits,
-                                     std::string* error) {
+std::shared_ptr<Engine> CreateEngine(
+    std::string source,
+    std::string source_name,
+    std::shared_ptr<EventSink> sink,
+    const Limits& limits,
+    std::string* error,
+    bool is_module,
+    std::shared_ptr<ModuleResolver> module_resolver) {
   const auto fail = [error](const char* reason) -> std::shared_ptr<Engine> {
     if (error != nullptr) *error = reason;
     return nullptr;
@@ -1106,11 +1356,21 @@ std::shared_ptr<Engine> CreateEngine(std::string source,
   for (const unsigned char byte : source_name) {
     if (byte < 0x20 || byte > 0x7E) return fail("source name must be printable ASCII");
   }
+  if (is_module && !IsCanonicalModulePath(source_name)) {
+    return fail("module source name must be a canonical package path");
+  }
+  if (is_module && module_resolver == nullptr) {
+    return fail("module resolver is required");
+  }
+  if (is_module && source.size() > limits.max_module_graph_bytes) {
+    return fail("module graph exceeds the fixed byte limit");
+  }
   if (sink == nullptr) return fail("event sink is required");
   if (limits.memory_limit_bytes == 0 || limits.stack_limit_bytes == 0 ||
       limits.start_budget_millis == 0 || limits.event_budget_millis == 0 ||
       limits.idle_callback_budget_millis == 0 || limits.max_jobs_per_event == 0 ||
-      limits.max_pending_events == 0 || limits.max_event_name_bytes == 0) {
+      limits.max_pending_events == 0 || limits.max_event_name_bytes == 0 ||
+      limits.max_modules == 0 || limits.max_module_graph_bytes == 0) {
     return fail("worker limits must be positive");
   }
   if (limits.max_source_bytes > kHardMaxSourceBytes ||
@@ -1123,12 +1383,15 @@ std::shared_ptr<Engine> CreateEngine(std::string source,
       limits.event_budget_millis > kHardEventBudgetMillis ||
       limits.idle_callback_budget_millis > kHardIdleBudgetMillis ||
       limits.max_jobs_per_event > kHardMaxJobsPerEvent ||
-      limits.max_pending_events > kHardMaxPendingEvents) {
+      limits.max_pending_events > kHardMaxPendingEvents ||
+      limits.max_modules > kHardMaxModules ||
+      limits.max_module_graph_bytes > kHardMaxModuleGraphBytes) {
     return fail("worker limits exceed hard production caps");
   }
   if (error != nullptr) error->clear();
   return std::make_shared<EngineImpl>(std::move(source), std::move(source_name),
-                                      std::move(sink), limits);
+                                      std::move(sink), limits, is_module,
+                                      std::move(module_resolver));
 }
 
 }  // namespace cem::worker

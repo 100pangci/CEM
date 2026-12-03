@@ -18,17 +18,23 @@ internal fun interface WorkerSourceResolver {
     fun resolve(request: WorkerLaunch): WorkerScript?
 }
 
-/**
- * Immutable worker script bytes plus a diagnostic name.
- *
- * [bytes] must be strict UTF-8 and at most [MAX_SOURCE_BYTES]. [name] is only
- * used in diagnostics and stack traces; it never selects resources. Workers
- * are classic scripts: `import`, dynamic `import()` and `importScripts` are not
- * provided by the engine.
- */
+/** Performs bounded snapshot I/O before an event enters WorkerManager's monitor. */
+internal interface WorkerSnapshotPreparer : WorkerSourceResolver {
+    fun prepare(extension: dev.cem.runtime.install.InstalledExtension): Boolean
+    fun invalidateExtension(extensionId: String)
+}
+
+/** Reads one canonical extension-relative path from the same committed installation as the entry. */
+internal fun interface WorkerModuleResolver {
+    fun resolve(canonicalPath: String): ByteArray?
+}
+
+/** Immutable entry bytes and an optional, revision-bound local module source. */
 internal class WorkerScript(
     bytes: ByteArray,
     val name: String,
+    val isModule: Boolean = false,
+    val moduleResolver: WorkerModuleResolver? = null,
 ) {
     private val sourceBytes = bytes.copyOf()
     val bytes: ByteArray get() = sourceBytes.copyOf()
@@ -37,8 +43,11 @@ internal class WorkerScript(
     init {
         require(sourceBytes.size <= MAX_SOURCE_BYTES) { "worker script is too large" }
         require(name.length in 1..MAX_NAME_CHARS) { "worker script name is invalid" }
-        require(name.all { it.code in 0x20..0x7E }) { "worker script name must be printable ASCII" }
+        require(name.none(Char::isISOControl)) { "worker script name contains controls" }
+        require(isModule || moduleResolver == null) { "classic workers cannot have a module resolver" }
     }
+
+    fun resolveModule(canonicalPath: String): ByteArray? = moduleResolver?.resolve(canonicalPath)
 
     override fun toString(): String = "WorkerScript(name=$name, bytes=$byteCount)"
 
