@@ -1,3 +1,13 @@
+# Phase 4.1 进度（2026-12-04）
+
+- 设备的 Play Chrome `.107` 取得 6 份签名 APK、4 份 DEX 和 6 个 ARM64 ELF 的可复核证据。修复双位数 multidex 未纳入自适应缓存指纹的问题，以及离线适配报告只采纳首个签名结果的问题。依据现有 ABI 和源码证据，普通标签执行及请求后端继续保持关闭；见 [Native 宿主证据与路线决策](evidence/phase41-native-host.md)。
+- 统一 Runtime 注册 9 项 DNR 规则管理 API，按实际安装授权和代次拒绝未授权调用。DNR 权限只开放本地规则管理；静态、动态和会话规则不作用于 Chrome 请求。
+- 生产 CEM 管理页可打开已启用扩展声明的静态 Popup/Options 页面。此 WebView 不执行扩展脚本、不开放网络和 Runtime RPC，安装失效时销毁会话。它不是 `chrome-extension://` 宿主。
+- Debug opt-in QuickJS Worker 通过隔离进程 RPC 调用 CEM 的 `storage.local` 与 `runtime.getPlatformInfo`。本轮 Worker RPC 与静态页面已通过 Android API 36 / x86_64 独立 `.smoke`，未在 ARM64 真机复跑；见 [Runtime 验证](evidence/phase41-runtime.md)。
+- 保持原版 Play Chrome 为目标，不更换浏览器或放宽安全边界。真实普通标签 MV3、六款原版扩展功能、备份迁移和浏览器性能仍未验收；见[兼容性矩阵](COMPATIBILITY.md)。
+
+---
+
 # Phase 4.0 起步进度（2026-12-03）
 
 ## 本批完成

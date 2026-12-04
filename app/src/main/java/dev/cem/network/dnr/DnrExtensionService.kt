@@ -166,6 +166,7 @@ internal class DnrExtensionService(
 
         states[extensionId] = ActiveRules(
             installation = expected,
+            extension = extension,
             declarations = declarations,
             enabledRulesetIds = enabled,
             enabledExplicit = persisted.enabledRulesetIds != null,
@@ -193,6 +194,15 @@ internal class DnrExtensionService(
     fun deactivate(extensionId: String): Boolean = synchronized(lock) {
         states.remove(extensionId)
         store.removeExtension(extensionId)
+    }
+
+    /**
+     * Whether an exact live installation currently has DNR authority. Used when constructing the
+     * callable API surface; each operation still performs its own authorization check.
+     */
+    fun hasLivePermission(extensionId: String, installation: InstallationRef): Boolean = synchronized(lock) {
+        val state = states[extensionId] ?: return false
+        state.installation == installation && authorize(extensionId, state) is DnrServiceResult.Success
     }
 
     /** Removes the extension's rules, state and persisted dynamic document (uninstall path). */
@@ -465,6 +475,17 @@ internal class DnrExtensionService(
         DnrServiceResult.Success(enabled.toList())
     }
 
+    /** Uses the installation snapshot bound by [activate] for the WebExtensions API route. */
+    fun updateEnabledRulesets(
+        extensionId: String,
+        enableRulesetIds: Set<String>,
+        disableRulesetIds: Set<String>,
+    ): DnrServiceResult<List<String>> {
+        val extension = synchronized(lock) { states[extensionId]?.extension }
+            ?: return DnrServiceResult.Failure(DnrServiceError.NOT_ACTIVATED, "extension rules are not activated")
+        return updateEnabledRulesets(extension, enableRulesetIds, disableRulesetIds)
+    }
+
     /**
      * Disables or re-enables individual rules inside an enabled static ruleset. Disabled IDs are
      * persisted and filtered from the active rule set without reparsing the package resource.
@@ -733,6 +754,7 @@ internal class DnrExtensionService(
 
     private class ActiveRules(
         val installation: InstallationRef,
+        val extension: InstalledExtension,
         val declarations: List<DeclaredStaticRuleset>,
         var enabledRulesetIds: LinkedHashSet<String>,
         var enabledExplicit: Boolean,

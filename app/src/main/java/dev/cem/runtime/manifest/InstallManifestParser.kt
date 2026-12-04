@@ -224,8 +224,8 @@ private sealed interface PatternResult {
 private data class ResourcePathFailure(val code: ManifestIssueCode, val message: String)
 
 object InstallManifestParser {
-    /** Local Runtime API grants; browser-backed permissions remain unavailable. */
-    val EXECUTABLE_PERMISSIONS: Set<String> = setOf("storage", "alarms", "userScripts")
+    /** Local API grants only: DNR grants rule management, not access to Chrome traffic or hosts. */
+    val EXECUTABLE_PERMISSIONS: Set<String> = setOf("storage", "alarms", "userScripts", "declarativeNetRequest")
 
     private val json = Json {
         isLenient = false

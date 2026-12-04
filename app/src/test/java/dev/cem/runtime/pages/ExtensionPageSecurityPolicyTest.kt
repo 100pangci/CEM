@@ -11,7 +11,7 @@ class ExtensionPageSecurityPolicyTest {
     @Test
     fun webViewSettingsFailClosed() {
         val settings = ExtensionPageSecurityPolicy.webViewSettings
-        assertTrue(settings.javaScriptEnabled)
+        assertFalse(settings.javaScriptEnabled)
         assertTrue(settings.blockNetworkLoads)
         assertFalse(settings.domStorageEnabled)
         assertFalse(settings.databaseEnabled)
@@ -59,14 +59,27 @@ class ExtensionPageSecurityPolicyTest {
         assertTrue(csp.contains("base-uri 'none'"))
         assertFalse(csp.contains("unsafe-eval"))
         val scriptDirective = csp.split(';').first { it.trim().startsWith("script-src") }
+        assertTrue(scriptDirective.contains("'self'"))
         assertFalse(scriptDirective.contains("unsafe-inline"))
+    }
+
+    @Test
+    fun productionStaticPolicyDisablesScriptsInWebViewAndCsp() {
+        assertFalse(ExtensionPageSecurityPolicy.settingsForPage(javaScriptEnabled = false).javaScriptEnabled)
+        val csp = ExtensionPageSecurityPolicy.STATIC_CONTENT_SECURITY_POLICY
+        val scriptDirective = csp.split(';').first { it.trim().startsWith("script-src") }
+        assertEquals("script-src 'none'", scriptDirective.trim())
+        assertTrue(csp.contains("connect-src 'none'"))
+        assertTrue(csp.contains("worker-src 'none'"))
+        assertTrue(csp.contains("frame-src 'none'"))
+        assertTrue(csp.contains("object-src 'none'"))
     }
 
     @Test
     fun responseHeadersAreDefensive() {
         val headers = ExtensionPageSecurityPolicy.responseHeaders()
         assertEquals(
-            ExtensionPageSecurityPolicy.CONTENT_SECURITY_POLICY,
+            ExtensionPageSecurityPolicy.STATIC_CONTENT_SECURITY_POLICY,
             headers["Content-Security-Policy"],
         )
         assertEquals("nosniff", headers["X-Content-Type-Options"])

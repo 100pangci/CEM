@@ -2,7 +2,19 @@
 
 术语：**通过**须附对应运行环境；**未验证**表示没有对应环境证据；**未实现**表示没有对外实现；**非目标**不做兼容承诺。源码声明不进入“通过”栏。
 
-## Phase 4.0 起步 · 当前状态（2026-12-03）
+## Phase 4.1 · Native 与 Runtime 集成（2026-12-04）
+
+| 能力 | 当前边界 |
+|---|---|
+| Play Chrome ARM64 Native 适配 | `.107` 的 base + 5 splits 已验签，核对 DEX 与 ELF Build ID、内容 SHA-256、动态导出。未取得稳定 Profile/普通标签的执行身份，也没有经验证的 Native 请求 ABI。详情见 [Native 宿主证据](evidence/phase41-native-host.md)。 |
+| 隔离 Worker API | Android API 36 / x86_64 模拟器 `.smoke` 通过。Debug opt-in `isolatedProcess` 从安装快照启动，经统一 Runtime 调用 `chrome.storage.local` 及 `chrome.runtime.getPlatformInfo`。不含 `browser.*`、完整消息/Port 或 Chrome 普通标签接线。 |
+| DNR 规则管理 | Runtime 注册 9 个静态、动态和 Session 规则管理 handler，JVM 测试通过；要求可信扩展上下文和当前安装授权。没有原版 Chrome 请求来源及应用规则决定的后端，不能拦截普通标签的流量。 |
+| Popup / Options | Android API 36 / x86_64 模拟器通过生产静态 Popup 和脚本 Popup/Options 夹具。CEM 自有 WebView 按扩展划分 synthetic HTTPS Origin；生产关闭 JavaScript、网络和特权 RPC，仅提供静态预览。 |
+| 普通 Chrome MV3、第三方功能 | 普通标签执行和网络能力均未放行，独立于菜单能力。Dark Reader、Stylus、Tampermonkey、AdGuard、uBlock Origin Lite 与沉浸式翻译均未通过原版 Play Chrome 功能验收。 |
+
+隔离烟测、构建和覆盖范围见 [Phase 4.1 Runtime 证据](evidence/phase41-runtime.md)。
+
+## Phase 4.0 起步 · 历史状态（2026-12-03）
 
 | 能力 | 当前状态 | 验收边界 |
 |---|---|---|

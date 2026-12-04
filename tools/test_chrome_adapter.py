@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import chrome_adapter as ca  # noqa: E402
@@ -328,6 +329,38 @@ class EvidenceTest(unittest.TestCase):
         tampered = copy.deepcopy(evidence)
         tampered["builds"][0]["menu"]["profile"]["menuActionParam"] = "tampered"
         self.assertNotEqual([], ca.check_evidence(tampered))
+
+    def test_unknown_build_or_unverified_signatures_never_pass_check(self):
+        for field, value in (
+            ("version_code", 1), ("signaturesVerified", None), ("signaturesVerified", False),
+            ("splits", ["chrome"]), ("splits", ["", "chrome", "chrome"]),
+        ):
+            with self.subTest(field=field, value=value):
+                evidence = self._load(EVIDENCE_107)
+                evidence["builds"][0]["identity"][field] = value
+                self.assertNotEqual([], ca.check_evidence(evidence))
+
+    def test_apk_group_requires_every_split_to_verify(self):
+        def apk(verified, signers):
+            return {
+                "file": {},
+                "badging": {"package_name": ca.PACKAGE, "version_code": "812710704"},
+                "signing": {"verified": verified, "signers": [{"certificate_sha256": s} for s in signers]},
+            }
+
+        paths = ["base.apk", "split.apk"]
+        base = apk(True, [ca.SIGNER_SHA256])
+        for split, verified, matches in (
+            (apk(True, [ca.SIGNER_SHA256]), True, True),
+            (apk(False, [ca.SIGNER_SHA256]), False, True),
+            (apk(None, []), None, False),
+        ):
+            with self.subTest(verified=verified, matches=matches):
+                with patch.object(ca, "inspect_apk", side_effect=[base, split]):
+                    options = ca.InspectOptions(apks=paths, no_external_tools=True)
+                    identity = ca.build_evidence(paths, options)["builds"][0]["identity"]
+                self.assertIs(identity["signaturesVerified"], verified)
+                self.assertIs(identity["signerMatchesCatalog"], matches)
 
     def test_evidence_has_no_absolute_paths(self):
         for path in (EVIDENCE_42, EVIDENCE_107):

@@ -9,6 +9,8 @@ import dev.cem.runtime.install.InstalledExtension
 import dev.cem.runtime.worker.ScheduledTask
 import dev.cem.runtime.worker.WorkerSnapshotPreparer
 import dev.cem.runtime.worker.WorkerBackend
+import dev.cem.runtime.worker.WorkerApiBackend
+import dev.cem.runtime.worker.WorkerApiBridge
 import dev.cem.runtime.worker.WorkerClock
 import dev.cem.runtime.worker.WorkerDispatchRejection
 import dev.cem.runtime.worker.WorkerDispatchResult
@@ -112,6 +114,12 @@ internal class WorkerPlatform(
     }
 
     fun requiresSourcePreparation(): Boolean = sourcePreparer != null
+
+    /** Installs the owner runtime's authority-checked API bridge when the backend supports it. */
+    @Synchronized
+    fun bindApiBridge(bridge: WorkerApiBridge) {
+        if (!closed) (backend as? WorkerApiBackend)?.bindApiBridge(bridge)
+    }
 
     /** Snapshot reads happen before the manager monitor and native engine thread are entered. */
     fun prepare(extension: InstalledExtension): Boolean =

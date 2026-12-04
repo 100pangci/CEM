@@ -58,7 +58,7 @@ internal object ExtensionPageSmoke {
                         }
                         check(rendered) { "Fixture ${kind.wireName} did not render its original HTML, CSS and JS" }
                         if (kind == ExtensionPageKind.POPUP) {
-                            // The management owner revokes a page as soon as its installation is
+                            // The manager owner revokes a page as soon as its installation is
                             // disabled or its generation changes. The Android host must destroy
                             // already-running page JavaScript, not merely block the next request.
                             store.setEnabled(id, false)
@@ -80,6 +80,47 @@ internal object ExtensionPageSmoke {
                         store.setEnabled(id, true)
                     }
                 }
+
+                // Exercise the same installed popup through the production policy. It must load in
+                // static mode, retain its extension-specific origin, and be destroyed on revocation.
+                val staticPages = extensionPageManager(
+                    lookup = store::get,
+                    policy = ExtensionPageHostPolicy.productionStaticPages,
+                )
+                ExtensionPageHost.install(staticPages)
+                val staticResult = staticPages.open(
+                    ExtensionPageRequest(id, ExtensionPageKind.POPUP, ProfileKey("device-fixture")),
+                ) as? ExtensionPageOpenResult.Started
+                    ?: error("Production static page was denied")
+                val staticActivity = test.startActivitySync(ExtensionPageActivity.createIntent(context, staticResult.launch.token)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                try {
+                    var loadedStaticPage = false
+                    repeat(16) {
+                        if (!loadedStaticPage) {
+                            test.runOnMainSync {
+                                val view = findWebView(staticActivity.window.decorView)
+                                loadedStaticPage = view != null &&
+                                    !view.settings.javaScriptEnabled &&
+                                    view.url == staticResult.launch.startUrl &&
+                                    view.title == "CEM page fixture" &&
+                                    view.progress == 100
+                            }
+                            if (!loadedStaticPage) Thread.sleep(150)
+                        }
+                    }
+                    check(loadedStaticPage) { "Production page did not load with JavaScript disabled" }
+                    check(staticPages.revokeExtension(id) == 1)
+                    test.waitForIdleSync()
+                    var webViewDetached = false
+                    test.runOnMainSync {
+                        webViewDetached = findWebView(staticActivity.window.decorView) == null
+                    }
+                    check(webViewDetached) { "Revoked production WebView remained attached" }
+                } finally {
+                    test.runOnMainSync(staticActivity::finish)
+                    test.waitForIdleSync()
+                }
             } finally {
                 ExtensionPageHost.uninstall()
             }
@@ -96,7 +137,7 @@ internal object ExtensionPageSmoke {
 
     private fun fixture(): ByteArray = ByteArrayOutputStream().also { result ->
         ZipOutputStream(result).use { zip ->
-            val html = """<!doctype html><link rel="stylesheet" href="fixture.css"><p id="fixture">waiting</p><script src="fixture.js"></script>"""
+            val html = """<!doctype html><title>CEM page fixture</title><link rel="stylesheet" href="fixture.css"><p id="fixture">waiting</p><script src="fixture.js"></script>"""
             mapOf(
                 "manifest.json" to """{"name":"CEM page fixture","version":"1","manifest_version":3,"action":{"default_popup":"popup.html"},"options_ui":{"page":"options.html","open_in_tab":true}}""",
                 "popup.html" to html,

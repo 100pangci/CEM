@@ -13,6 +13,9 @@ import android.os.Messenger
 import android.os.RemoteException
 import android.os.SharedMemory
 import android.system.OsConstants
+import dev.cem.runtime.worker.WorkerApiBackend
+import dev.cem.runtime.worker.WorkerApiBridge
+import dev.cem.runtime.worker.WorkerApiLimits
 import dev.cem.runtime.worker.WorkerBackend
 import dev.cem.runtime.worker.WorkerEvent
 import dev.cem.runtime.worker.WorkerEventOutcome
@@ -28,7 +31,7 @@ import java.util.UUID
 internal class IsolatedQuickJsWorkerBackend(
     context: Context,
     private val sources: WorkerSourceResolver,
-) : WorkerBackend {
+) : WorkerBackend, WorkerApiBackend {
     private class Session(
         val id: String,
         val request: WorkerLaunch,
@@ -52,6 +55,11 @@ internal class IsolatedQuickJsWorkerBackend(
     private var binding = false
     private var bound = false
     private var closed = false
+    @Volatile private var apiBridge: WorkerApiBridge? = null
+
+    override fun bindApiBridge(bridge: WorkerApiBridge?) {
+        synchronized(lock) { apiBridge = bridge }
+    }
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
@@ -202,6 +210,16 @@ internal class IsolatedQuickJsWorkerBackend(
         val archive = synchronized(lock) {
             if (closed || session.terminated || sessions[session.id] !== session) null else session.archive?.copyOf()
         } ?: return
+        val apiSurface = try {
+            apiBridge?.describe(session.request).orEmpty()
+        } catch (_: Throwable) {
+            startFailed(session, "worker API surface could not be prepared")
+            return
+        }
+        if (apiSurface.length > WorkerApiLimits.MAX_SURFACE_CHARS) {
+            startFailed(session, "worker API surface exceeds its limit")
+            return
+        }
         var shared: SharedMemory? = null
         try {
             shared = SharedMemory.create("cem-worker-source", archive.size)
@@ -221,6 +239,7 @@ internal class IsolatedQuickJsWorkerBackend(
                 putString(IsolatedWorkerProtocol.KEY_PROFILE, session.request.profile.value)
                 putBoolean(IsolatedWorkerProtocol.KEY_INCOGNITO, session.request.profile.incognito)
                 putString(IsolatedWorkerProtocol.KEY_ENTRY_POINT, session.request.entryPoint)
+                putString(IsolatedWorkerProtocol.KEY_API_SURFACE, apiSurface)
             }
             val message = Message.obtain(null, IsolatedWorkerProtocol.START).apply {
                 this.data = data
@@ -243,6 +262,7 @@ internal class IsolatedQuickJsWorkerBackend(
         val sessionId = data.getString(IsolatedWorkerProtocol.KEY_SESSION).orEmpty()
         val session = synchronized(lock) { sessions[sessionId] } ?: return true
         when (message.what) {
+            IsolatedWorkerProtocol.API_REQUEST -> dispatchApiRequest(message, session, data)
             IsolatedWorkerProtocol.STARTED -> {
                 val notify = synchronized(lock) {
                     if (session.terminated || session.startFailed || session.exitReported) false
@@ -291,6 +311,40 @@ internal class IsolatedQuickJsWorkerBackend(
             }
         }
         return true
+    }
+
+    private fun dispatchApiRequest(message: Message, session: Session, data: Bundle) {
+        val responseTo = message.replyTo ?: return
+        val requestId = data.getLong(IsolatedWorkerProtocol.KEY_API_REQUEST_ID, -1L)
+        if (requestId <= 0L) return
+        val boundService = synchronized(lock) {
+            !closed && !session.terminated && remote?.binder == responseTo.binder
+        }
+        if (!boundService) return
+
+        val rawRequest = data.getString(IsolatedWorkerProtocol.KEY_API_REQUEST)
+        val response = if (rawRequest == null ||
+            rawRequest.toByteArray(Charsets.UTF_8).size > WorkerApiLimits.MAX_REQUEST_BYTES
+        ) {
+            "{\"error\":\"LIMIT_EXCEEDED\"}"
+        } else {
+            try {
+                apiBridge?.dispatch(session.request, rawRequest) ?: "{\"error\":\"API_UNAVAILABLE\"}"
+            } catch (_: Throwable) {
+                "{\"error\":\"API_UNAVAILABLE\"}"
+            }
+        }.let { value ->
+            if (value.toByteArray(Charsets.UTF_8).size <= WorkerApiLimits.MAX_REPLY_BYTES) value
+            else "{\"error\":\"LIMIT_EXCEEDED\"}"
+        }
+        val reply = Message.obtain(null, IsolatedWorkerProtocol.API_RESULT).apply {
+            this.data = Bundle().apply {
+                putString(IsolatedWorkerProtocol.KEY_SESSION, session.id)
+                putLong(IsolatedWorkerProtocol.KEY_API_REQUEST_ID, requestId)
+                putString(IsolatedWorkerProtocol.KEY_API_REPLY, response)
+            }
+        }
+        runCatching { responseTo.send(reply) }
     }
 
     private fun startFailed(session: Session, reason: String) {

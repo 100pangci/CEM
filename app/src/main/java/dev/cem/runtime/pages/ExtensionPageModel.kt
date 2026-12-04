@@ -243,17 +243,17 @@ internal class ExtensionPageCapabilities internal constructor(items: List<Extens
                 ExtensionPageCapability(
                     POPUP,
                     CapabilityStatus.EXPERIMENTAL,
-                    "isolated Android WebView host implemented; no device evidence yet",
+                    "installed popup documents open in the production static-only host; no device evidence yet",
                 ),
                 ExtensionPageCapability(
                     OPTIONS,
                     CapabilityStatus.EXPERIMENTAL,
-                    "isolated Android WebView host implemented; no device evidence yet",
+                    "installed options documents open in the production static-only host; no device evidence yet",
                 ),
                 ExtensionPageCapability(
                     JAVASCRIPT,
                     CapabilityStatus.EXPERIMENTAL,
-                    "page JavaScript runs, but only inside the fixed-CSP WebView",
+                    "script execution is disabled for production pages and available only under explicit fixture/experiment policies",
                 ),
                 ExtensionPageCapability(
                     EXTENSION_ORIGIN,
@@ -323,17 +323,17 @@ internal class ExtensionPageCapabilities internal constructor(items: List<Extens
                 ExtensionPageCapability(
                     THIRD_PARTY_PAGES,
                     CapabilityStatus.EXPERIMENTAL,
-                    "host policy must explicitly allowlist fixtures or opt into all installations; disabled by default",
+                    "installed static documents can be opened; JavaScript-enabled page hosting remains explicitly scoped and experimental",
                 ),
                 ExtensionPageCapability(
                     WEBRTC,
                     CapabilityStatus.UNSUPPORTED,
-                    "RTCPeerConnection/WebRTC data channels are not proven blocked by CSP or blockNetworkLoads",
+                    "production pages disable JavaScript; script-enabled fixture mode does not establish WebRTC network isolation",
                 ),
                 ExtensionPageCapability(
                     NON_URLLOADER_NETWORK,
                     CapabilityStatus.UNSUPPORTED,
-                    "non-URLLoader network paths are not relied upon; third-party pages stay experimental",
+                    "production pages disable JavaScript; no non-URLLoader network path is relied upon",
                 ),
             ),
         )
@@ -354,6 +354,8 @@ internal data class ExtensionPageSessionInfo(
     val pagePath: String,
     val startUrl: String,
     val presentation: ExtensionPagePresentation,
+    /** Only explicit fixture policies may enable script execution. */
+    val javaScriptEnabled: Boolean,
     val capabilities: ExtensionPageCapabilities,
 )
 

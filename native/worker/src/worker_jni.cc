@@ -23,6 +23,9 @@ constexpr jsize kMaxSourceBytes = 2 * 1024 * 1024;
 constexpr jsize kMaxSourceNameBytes = 128;
 constexpr jsize kMaxEventNameBytes = 512;
 constexpr jsize kMaxEventPayloadBytes = 256 * 1024;
+constexpr jsize kMaxApiRequestBytes = 64 * 1024;
+constexpr jsize kMaxApiReplyBytes = 256 * 1024;
+constexpr jsize kMaxApiSurfaceBytes = 16 * 1024;
 
 class ScopedEnv {
  public:
@@ -115,19 +118,23 @@ std::u16string DecodeUtf8(const std::string& value) {
   return result;
 }
 
-jstring NewStringUtf8(JNIEnv* env, const std::string& value) {
+jstring NewStringUtf8(JNIEnv* env,
+                      const std::string& value,
+                      size_t max_chars = 4096) {
   const std::u16string utf16 = DecodeUtf8(value);
-  if (utf16.size() > 4096) {
-    return env->NewString(
-        reinterpret_cast<const jchar*>(utf16.data()),
-        static_cast<jsize>(4096));
+  if (utf16.size() > max_chars) {
+    return env->NewString(reinterpret_cast<const jchar*>(utf16.data()),
+                          static_cast<jsize>(max_chars));
   }
   return env->NewString(reinterpret_cast<const jchar*>(utf16.data()),
                         static_cast<jsize>(utf16.size()));
 }
 
+bool CopyBytes(JNIEnv* env, jbyteArray array, jsize max_bytes, std::string* out);
+
 class JniSink final : public cem::worker::EventSink,
-                      public cem::worker::ModuleResolver {
+                      public cem::worker::ModuleResolver,
+                      public cem::worker::ApiDispatcher {
  public:
   static std::shared_ptr<JniSink> Create(JNIEnv* env,
                                          jobject callback,
@@ -152,13 +159,15 @@ class JniSink final : public cem::worker::EventSink,
         env->GetMethodID(callback_class, "onExited", "(Ljava/lang/String;)V");
     const jmethodID resolve_module =
         env->GetMethodID(callback_class, "resolveModule", "(Ljava/lang/String;)[B");
+    const jmethodID dispatch_api =
+        env->GetMethodID(callback_class, "dispatchApi", "(Ljava/lang/String;)[B");
     env->DeleteLocalRef(callback_class);
     if (env->ExceptionCheck() != JNI_FALSE) {
       env->ExceptionClear();
     }
     if (on_started == nullptr || on_start_failed == nullptr ||
         on_event_settled == nullptr || on_exited == nullptr ||
-        resolve_module == nullptr) {
+        resolve_module == nullptr || dispatch_api == nullptr) {
       if (error != nullptr) *error = "callback methods unavailable";
       return nullptr;
     }
@@ -174,6 +183,7 @@ class JniSink final : public cem::worker::EventSink,
     sink->on_event_settled_ = on_event_settled;
     sink->on_exited_ = on_exited;
     sink->resolve_module_ = resolve_module;
+    sink->dispatch_api_ = dispatch_api;
     if (error != nullptr) error->clear();
     return sink;
   }
@@ -230,6 +240,34 @@ class JniSink final : public cem::worker::EventSink,
 
   bool ResolveModule(const std::string& canonical_path,
                      std::string* source) override;
+  bool DispatchApi(const std::string& request,
+                   std::string* reply) override {
+    if (reply == nullptr || request.empty() ||
+        request.size() > static_cast<size_t>(kMaxApiRequestBytes)) {
+      return false;
+    }
+    ScopedEnv scoped;
+    JNIEnv* env = scoped.env();
+    if (env == nullptr) return false;
+    jstring text = NewStringUtf8(env, request, kMaxApiRequestBytes);
+    if (text == nullptr) {
+      ClearException(env);
+      return false;
+    }
+    auto bytes = static_cast<jbyteArray>(
+        env->CallObjectMethod(callback_, dispatch_api_, text));
+    env->DeleteLocalRef(text);
+    if (env->ExceptionCheck() != JNI_FALSE) {
+      env->ExceptionClear();
+      if (bytes != nullptr) env->DeleteLocalRef(bytes);
+      return false;
+    }
+    if (bytes == nullptr) return false;
+    const bool copied = CopyBytes(env, bytes, kMaxApiReplyBytes, reply);
+    env->DeleteLocalRef(bytes);
+    ClearException(env);
+    return copied;
+  }
 
  private:
   JniSink() = default;
@@ -244,6 +282,7 @@ class JniSink final : public cem::worker::EventSink,
   jmethodID on_event_settled_ = nullptr;
   jmethodID on_exited_ = nullptr;
   jmethodID resolve_module_ = nullptr;
+  jmethodID dispatch_api_ = nullptr;
 };
 
 struct NativeHandle {
@@ -321,21 +360,27 @@ Java_dev_cem_runtime_worker_NativeWorkerEngine_nativeCreate(
     jbyteArray source,
     jbyteArray source_name,
     jboolean is_module,
+    jbyteArray api_surface_bytes,
     jobject callback) {
   try {
     std::string script;
     std::string name;
+    std::string api_surface;
     if (!CopyBytes(env, source, kMaxSourceBytes, &script)) return 0;
     if (!CopyBytes(env, source_name, kMaxSourceNameBytes, &name)) return 0;
+    if (!CopyBytes(env, api_surface_bytes, kMaxApiSurfaceBytes, &api_surface)) return 0;
     if (name.empty()) return 0;
     std::string error;
     std::shared_ptr<JniSink> sink = JniSink::Create(env, callback, &error);
     if (sink == nullptr) return 0;
     std::shared_ptr<cem::worker::ModuleResolver> module_resolver = sink;
+    std::shared_ptr<cem::worker::ApiDispatcher> api_dispatcher =
+        api_surface.empty() ? nullptr : sink;
     std::shared_ptr<cem::worker::Engine> engine = cem::worker::CreateEngine(
         std::move(script), std::move(name), std::move(sink),
         cem::worker::Limits(), &error, is_module != JNI_FALSE,
-        std::move(module_resolver));
+        std::move(module_resolver), std::move(api_dispatcher),
+        std::move(api_surface));
     if (engine == nullptr) return 0;
     auto* handle = new (std::nothrow) NativeHandle();
     if (handle == nullptr) return 0;

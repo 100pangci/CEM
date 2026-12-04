@@ -273,7 +273,7 @@ class ExtensionPageActivity : Activity() {
         webView = view
         view.webChromeClient = PageChromeClient()
         view.webViewClient = PageClient()
-        applySettings(view.settings, ExtensionPageSecurityPolicy.webViewSettings)
+        applySettings(view.settings, ExtensionPageSecurityPolicy.settingsForPage(session.javaScriptEnabled))
 
         root.addView(header, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
         root.addView(progress, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(3)))

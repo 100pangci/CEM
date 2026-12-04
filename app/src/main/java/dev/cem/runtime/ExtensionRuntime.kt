@@ -14,6 +14,7 @@ import dev.cem.contract.ProfileKey
 import dev.cem.bridge.rpc.RpcPermissionGate
 import dev.cem.contract.TransportSessionId
 import dev.cem.contract.World
+import dev.cem.network.dnr.DnrServiceResult
 import dev.cem.runtime.api.ApiDispatcher
 import dev.cem.runtime.api.ApiFailureException
 import dev.cem.runtime.api.ApiResult
@@ -40,6 +41,8 @@ import dev.cem.runtime.storage.StorageQuotaExceededException
 import dev.cem.runtime.storage.StorageService
 import dev.cem.runtime.scripting.UserScriptsResult
 import dev.cem.runtime.worker.ScheduledTask
+import dev.cem.runtime.worker.WorkerApiBridge
+import dev.cem.runtime.worker.WorkerApiLimits
 import dev.cem.runtime.worker.WorkerDispatchRejection
 import dev.cem.runtime.worker.WorkerDispatchResult
 import dev.cem.runtime.worker.WorkerEvent
@@ -144,7 +147,7 @@ internal class ExtensionRuntime(
     private val contexts: HostContextTable = HostContextTable(),
     private val platform: WorkerPlatform = WorkerPlatform(),
     private val apis: RuntimeApiModule = RuntimeApiModule(StorageService(storage)),
-) : AutoCloseable {
+) : AutoCloseable, WorkerApiBridge {
     private val timings = verifiedTimings.toSet()
     private val gate = RpcPermissionGate(contexts)
     private val permissions = PermissionManager()
@@ -153,7 +156,10 @@ internal class ExtensionRuntime(
         contextAllows = apis::contextAllows,
         hasGrant = ::hasGrant,
     )
-    private val installed = registry.summarize { it.runtimeRevision() }.associateByTo(linkedMapOf()) { it.identity.extensionId }
+    private val installed = registry.summarize { extension ->
+        apis.synchronizeDnr(extension)
+        extension.runtimeRevision()
+    }.associateByTo(linkedMapOf()) { it.identity.extensionId }
     private val documents = linkedMapOf<RuntimeDocument, ActiveDocument>()
     private val endpoints = linkedMapOf<RuntimeEndpoint, ActiveEndpoint>()
     private val boundContexts = hashSetOf<Pair<TransportSessionId, UUID>>()
@@ -175,6 +181,7 @@ internal class ExtensionRuntime(
     private var closed = false
 
     init {
+        platform.bindApiBridge(this)
         installed.values.filter { it.enabled }.forEach { check(contexts.registerInstallation(it.identity)) }
     }
 
@@ -229,6 +236,10 @@ internal class ExtensionRuntime(
         when (val result = apis.userScripts?.purge(id)) {
             null, is UserScriptsResult.Success -> Unit
             is UserScriptsResult.Failure -> throw IOException("userScripts state could not be removed: ${result.message}")
+        }
+        when (val result = apis.purgeDnr(id)) {
+            null, is DnrServiceResult.Success -> Unit
+            is DnrServiceResult.Failure -> throw IOException("declarativeNetRequest state could not be removed: ${result.message}")
         }
         registry.uninstall(id)
         installed.remove(id)
@@ -617,6 +628,97 @@ internal class ExtensionRuntime(
         return platform.snapshot(revision.permissions.installation, profile)
     }
 
+    @Synchronized
+    override fun describe(request: dev.cem.runtime.worker.WorkerLaunch): String {
+        val caller = workerApiCaller(request) ?: return ""
+        val methods = dispatcher.registeredMethods(caller).filter { it in WORKER_API_METHODS }
+        val delivered = if ("storage.local.get" in methods) setOf("storage.onChanged") else emptySet()
+        return dev.cem.runtime.api.JavaScriptApiSurface.describe(methods, delivered).toString()
+    }
+
+    /** The isolated process supplies no installation, grant or profile fields in this request. */
+    @Synchronized
+    override fun dispatch(
+        request: dev.cem.runtime.worker.WorkerLaunch,
+        rawRequest: String,
+    ): String {
+        val caller = workerApiCaller(request) ?: return failure("INVALID_CONTEXT").wire.toString()
+        if (rawRequest.toByteArray(Charsets.UTF_8).size > WorkerApiLimits.MAX_REQUEST_BYTES) {
+            return failure("LIMIT_EXCEEDED").wire.toString()
+        }
+        val requestedMethod = try {
+            (Json.parseToJsonElement(rawRequest) as? JsonObject)
+                ?.get("method")?.let { (it as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content }
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+        if (requestedMethod != null && requestedMethod !in WORKER_API_METHODS) {
+            return failure("API_UNAVAILABLE").wire.toString()
+        }
+        return handle(caller, rawRequest) { result -> workerStorageChanges(caller, result) }.wire.toString()
+    }
+
+    private fun workerApiCaller(request: dev.cem.runtime.worker.WorkerLaunch): WorkerApiCaller? {
+        if (closed || request.profile.incognito || request.profile !in observedProfiles) return null
+        val revision = installed[request.installation.installation.extensionId]
+            ?.takeIf {
+                it.enabled && it.identity == request.installation.installation &&
+                    it.generation == request.installation.generation &&
+                    it.permissions.installation == request.installation &&
+                    it.workerEntryPoint == request.entryPoint
+            } ?: return null
+        val profileId = sessionProfiles.values.asSequence()
+            .mapNotNull { it[request.profile] }
+            .firstOrNull() ?: return null
+        val scope = ExecutionScope(
+            session = TransportSessionId("worker-api:${request.installation.installation.installationId}"),
+            profile = request.profile,
+            frame = FrameKey("worker-api"),
+            document = DocumentKey("worker-api"),
+            installation = request.installation,
+        )
+        return WorkerApiCaller(
+            scope = scope,
+            storagePartition = StoragePartition(profileId, revision.identity.extensionId),
+            manifestJson = revision.manifestJson,
+        )
+    }
+
+    private fun workerStorageChanges(
+        caller: WorkerApiCaller,
+        result: ApiResult.StorageChanged,
+    ): ApiReply {
+        if (result.changes.isEmpty()) return success()
+        // Storage is already committed. Notification failures or an oversized event must never
+        // turn a successful storage mutation into a failed API reply.
+        val area = StorageArea.fromWireName(result.areaName) ?: return success()
+        val args = JsonArray(listOf(result.changes, JsonPrimitive(area.wireName)))
+        try {
+            val payload = args.toString()
+            val targets = endpoints.entries.mapNotNull { (endpoint, active) ->
+                if (active.storagePartition != caller.storagePartition ||
+                    active.scope.installation != caller.installation ||
+                    !apis.storage.allows(area, active.storagePartition, active.trustedContext)
+                ) null else eventTarget(endpoint, active)
+            }
+            val deliveries = events.broadcast("storage.onChanged", args, "storage", targets)
+            val weight = payload.length
+            deliveries.forEach { delivery ->
+                endpoints[delivery.destination]?.enqueue(delivery, weight, area)
+            }
+            if (payload.length <= WorkerApiLimits.MAX_EVENT_PAYLOAD_CHARS) {
+                platform.dispatch(
+                    caller.installation,
+                    caller.scope.profile,
+                    WorkerEvent("storage.onChanged", payload),
+                )
+            }
+        } catch (_: Exception) {
+            // Storage mutations are authoritative; event delivery is best effort.
+        }
+        return success()
+    }
+
     /**
      * Abandons all host-session state without forgetting installed extensions or storage.
      *
@@ -671,6 +773,7 @@ internal class ExtensionRuntime(
         }
         val revision = extension.runtimeRevision()
         installed[extension.id] = revision
+        apis.synchronizeDnr(extension)
         if (previous != null) {
             platform.invalidateExtension(extension.id)
             permissions.revokeInstallation(previous.permissions.installation)
@@ -768,14 +871,21 @@ internal class ExtensionRuntime(
         }
     }
 
-    private fun handle(active: ActiveEndpoint, wire: String): ApiReply = try {
-        dispatcher.dispatch(active, wire, { failure(it) }) { _, operation, args ->
-            when (val result = operation.invoke(active, args)) {
+    private fun handle(active: ActiveEndpoint, wire: String): ApiReply =
+        handle(active, wire) { result -> changes(active, result) }
+
+    private fun handle(
+        caller: ExtensionApiCaller,
+        wire: String,
+        storageChanges: (ApiResult.StorageChanged) -> ApiReply,
+    ): ApiReply = try {
+        dispatcher.dispatch(caller, wire, { failure(it) }) { _, operation, args ->
+            when (val result = operation.invoke(caller, args)) {
                 is ApiResult.Value -> {
                     scheduleAlarms()
                     success(result.value)
                 }
-                is ApiResult.StorageChanged -> changes(active, result)
+                is ApiResult.StorageChanged -> storageChanges(result)
             }
         }
     } catch (error: ApiFailureException) {
@@ -1035,6 +1145,16 @@ internal class ExtensionRuntime(
 
     private data class QueuedEvent(val event: ApiEvent, val weight: Int, val storageArea: StorageArea?)
 
+    private class WorkerApiCaller(
+        override val scope: ExecutionScope,
+        override val storagePartition: StoragePartition,
+        override val manifestJson: JsonObject,
+    ) : ExtensionApiCaller {
+        override val trustedContext: Boolean = true
+        override fun hasExtensionResource(path: String): Boolean = false
+        override fun readExtensionResource(path: String, maxBytes: Long): ByteArray? = null
+    }
+
     private inner class ActiveEndpoint(
         val endpoint: RuntimeEndpoint,
         val binding: LeaseBinding,
@@ -1085,6 +1205,11 @@ internal class ExtensionRuntime(
         const val EVENT_ON_CONNECT = "runtime.onConnect"
         const val EVENT_PORT_MESSAGE = "runtime.onPortMessage"
         const val EVENT_PORT_DISCONNECT = "runtime.onPortDisconnect"
+        val WORKER_API_METHODS = setOf(
+            "runtime.getPlatformInfo",
+            "storage.local.get", "storage.local.getKeys", "storage.local.getBytesInUse",
+            "storage.local.set", "storage.local.remove", "storage.local.clear",
+        )
         fun failure(code: String) = ApiReply(buildJsonObject { put("error", code) })
         fun success(value: JsonElement = JsonNull) = ApiReply(buildJsonObject { put("value", value) })
         fun LeaseHandle.ingress(world: World) = HostIngress(

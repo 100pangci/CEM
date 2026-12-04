@@ -19,7 +19,7 @@
     <string name="extension_page_options_name">选项页</string>
     <string name="extension_page_host_unavailable">已声明%1$s，但当前版本无法打开。</string>
     <string name="extension_page_extension_disabled">已声明%1$s，但扩展已停用。</string>
-    <string name="extension_pages_capabilities_note">打开后，页面会运行在受限的本地 WebView 中。CEM 不会注入 chrome.* API、授予扩展权限，也不会将页面接入 Chrome Runtime。</string>
+    <string name="extension_pages_capabilities_note">打开后，页面会在禁用脚本的受限本地 WebView 中显示静态内容。CEM 不会注入 chrome.* API、授予扩展权限，也不会将页面接入 Chrome Runtime。</string>
     <string name="store_auto_title">应用商店更新</string>
     <string name="store_auto_toggle">自动检查并安装安全更新</string>
     <string name="store_auto_note">默认关闭。开启后，CEM 每天在非计量网络上检查签名的商店扩展。新增权限、站点或脚本匹配范围的版本须手动确认。</string>

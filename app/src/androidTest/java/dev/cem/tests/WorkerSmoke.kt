@@ -251,7 +251,7 @@ internal object WorkerSmoke {
                 platform = platform,
             )
             try {
-                val draft = runtime.installZip(installedModulePackage().inputStream())
+                val draft = runtime.installZip(installedModulePackage(useApis = true).inputStream(), setOf("storage"))
                 val installed = runtime.setEnabled(draft.id, true)
                 val profile = ProfileKey("isolated-worker-runtime-smoke")
                 check(runtime.openDocument(
@@ -265,30 +265,25 @@ internal object WorkerSmoke {
                         isMainFrame = true,
                     ),
                 ) != null) { "Runtime rejected the isolated worker fixture document" }
-                val dispatch = runtime.dispatchBackgroundEvent(
-                    installed.id,
-                    profile,
-                    WorkerEvent("fixture.module", """{"value":42}"""),
-                )
-                check(dispatch is WorkerDispatchResult.Accepted) {
-                    "Runtime rejected the isolated worker fixture event: $dispatch"
-                }
-
-                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12)
-                var settled = false
-                while (System.nanoTime() < deadline) {
-                    val snapshot = runtime.backgroundWorkerSnapshot(installed.id, profile)
-                        ?: error("Runtime lost the isolated worker registration")
-                    snapshot.lastFailure?.let { error("Isolated worker failed: $it") }
-                    if (snapshot.state == WorkerState.RUNNING && snapshot.queuedEvents == 0 &&
-                        snapshot.inFlightEventId == null
-                    ) {
-                        settled = true
-                        break
+                fun dispatchAndAwait(event: WorkerEvent) {
+                    val dispatch = runtime.dispatchBackgroundEvent(installed.id, profile, event)
+                    check(dispatch is WorkerDispatchResult.Accepted) {
+                        "Runtime rejected the isolated worker fixture event: $dispatch"
                     }
-                    Thread.sleep(20)
+                    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12)
+                    while (System.nanoTime() < deadline) {
+                        val snapshot = runtime.backgroundWorkerSnapshot(installed.id, profile)
+                            ?: error("Runtime lost the isolated worker registration")
+                        snapshot.lastFailure?.let { error("Isolated worker failed: ${snapshot.lastFailure}") }
+                        if (snapshot.state == WorkerState.RUNNING && snapshot.queuedEvents == 0 &&
+                            snapshot.inFlightEventId == null
+                        ) return
+                        Thread.sleep(20)
+                    }
+                    error("Committed snapshot module event did not settle in isolatedProcess")
                 }
-                check(settled) { "Committed snapshot module event did not settle in isolatedProcess" }
+                dispatchAndAwait(WorkerEvent("fixture.module", """{"value":42}"""))
+                dispatchAndAwait(WorkerEvent("fixture.verifyStorageEvent", "{}"))
             } finally {
                 runtime.close()
             }
@@ -297,14 +292,45 @@ internal object WorkerSmoke {
         }
     }
 
-    private fun installedModulePackage(): ByteArray = java.io.ByteArrayOutputStream().also { output ->
+    private fun installedModulePackage(useApis: Boolean = false): ByteArray = java.io.ByteArrayOutputStream().also { output ->
+        val permissions = if (useApis) """, "permissions":["storage"]""" else ""
+        val apiListeners = if (useApis) """
+            let observedStorageEvents = 0;
+            let firstChangeMatches = false;
+            function onChanged(changes, area) {
+              observedStorageEvents++;
+              firstChangeMatches = area === 'local' && changes.fixtureAnswer?.newValue === answer;
+              chrome.storage.onChanged.removeListener(onChanged);
+            }
+            chrome.storage.onChanged.addListener(onChanged);
+            addEventListener('fixture.verifyStorageEvent', () => {
+              if (observedStorageEvents !== 1 || !firstChangeMatches) throw new Error('storage event mismatch');
+            });
+        """.trimIndent() else ""
+        val apiChecks = if (useApis) """
+            if (typeof fetch !== 'undefined') throw new Error('ungranted Worker networking');
+            const local = chrome.storage.local;
+            await local.set({ fixtureAnswer: answer });
+            await local.set({ fixtureOther: true });
+            const stored = await new Promise(resolve => local.get('fixtureAnswer', resolve));
+            if (stored.fixtureAnswer !== answer) throw new Error('isolated storage round-trip failed');
+            const platform = await chrome.runtime.getPlatformInfo();
+            if (platform.os !== 'android') throw new Error('unexpected owner platform');
+            await new Promise((resolve, reject) => local.get(17, () => {
+              if (chrome.runtime.lastError?.message) resolve();
+              else reject(new Error('callback did not receive lastError'));
+            }));
+            if (chrome.runtime.lastError !== undefined) throw new Error('lastError escaped callback');
+        """.trimIndent() else ""
         ZipOutputStream(output).use { zip ->
             mapOf(
-                "manifest.json" to """{"manifest_version":3,"name":"CEM worker runtime smoke","version":"1","background":{"service_worker":"worker/entry.mjs","type":"module"}}""",
+                "manifest.json" to """{"manifest_version":3,"name":"CEM worker runtime smoke","version":"1","background":{"service_worker":"worker/entry.mjs","type":"module"}$permissions}""",
                 "worker/entry.mjs" to """
                     import { answer } from "./answer.mjs";
-                    addEventListener('fixture.module', ({ data }) => {
+                    $apiListeners
+                    addEventListener('fixture.module', async ({ data }) => {
                       if (JSON.parse(data).value !== answer) throw new Error('installed module mismatch');
+                      $apiChecks
                     });
                 """.trimIndent(),
                 "worker/answer.mjs" to "export const answer = 42;",

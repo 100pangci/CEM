@@ -15,17 +15,86 @@ import dev.cem.contract.ExtensionInstallation
 import dev.cem.contract.InstallationRef
 import dev.cem.contract.ProfileKey
 import dev.cem.runtime.worker.NativeWorkerEngine
+import dev.cem.runtime.worker.WorkerApiLimits
 import dev.cem.runtime.worker.WorkerEvent
 import dev.cem.runtime.worker.WorkerEventOutcome
 import dev.cem.runtime.worker.WorkerLaunch
 import dev.cem.runtime.worker.WorkerListener
 import dev.cem.runtime.worker.WorkerSourceArchive
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /** QuickJS host whose Linux UID is isolated from CEM storage, grants and network permissions. */
 internal class IsolatedQuickJsWorkerService : Service() {
-    private data class Session(val engine: dev.cem.runtime.worker.WorkerEngineHandle)
+    private class PendingApiReply {
+        private val completed = CountDownLatch(1)
+        @Volatile private var value: String? = null
+
+        fun complete(reply: String?) {
+            value = reply
+            completed.countDown()
+        }
+
+        fun await(): String? = if (
+            completed.await(WorkerApiLimits.RESPONSE_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
+        ) value else null
+    }
+
+    private class ApiRequestSession(
+        val id: String,
+        val owner: Messenger,
+    ) {
+        private val nextRequestId = AtomicLong(1L)
+        val pending = ConcurrentHashMap<Long, PendingApiReply>()
+
+        fun dispatch(service: Messenger, request: String): ByteArray? {
+            if (request.toByteArray(Charsets.UTF_8).size > WorkerApiLimits.MAX_REQUEST_BYTES) {
+                return "{\"error\":\"LIMIT_EXCEEDED\"}".toByteArray(Charsets.UTF_8)
+            }
+            if (pending.size >= MAX_PENDING_API_REQUESTS) return null
+            val requestId = nextRequestId.getAndIncrement()
+            if (requestId <= 0L) return null
+            val reply = PendingApiReply()
+            if (pending.putIfAbsent(requestId, reply) != null) return null
+            val message = Message.obtain(null, IsolatedWorkerProtocol.API_REQUEST).apply {
+                data = Bundle().apply {
+                    putString(IsolatedWorkerProtocol.KEY_SESSION, id)
+                    putLong(IsolatedWorkerProtocol.KEY_API_REQUEST_ID, requestId)
+                    putString(IsolatedWorkerProtocol.KEY_API_REQUEST, request)
+                }
+                replyTo = service
+            }
+            try {
+                owner.send(message)
+            } catch (_: Exception) {
+                pending.remove(requestId, reply)
+                return null
+            }
+            return try {
+                reply.await()?.toByteArray(Charsets.UTF_8)
+                    ?.takeIf { it.size <= WorkerApiLimits.MAX_REPLY_BYTES }
+            } finally {
+                pending.remove(requestId, reply)
+            }
+        }
+
+        fun failPending() {
+            pending.values.forEach { it.complete(null) }
+            pending.clear()
+        }
+
+        private companion object {
+            const val MAX_PENDING_API_REQUESTS = 8
+        }
+    }
+
+    private data class Session(
+        val engine: dev.cem.runtime.worker.WorkerEngineHandle,
+        val api: ApiRequestSession,
+    )
 
     private val sessions = ConcurrentHashMap<String, Session>()
     private lateinit var handlerThread: HandlerThread
@@ -42,7 +111,10 @@ internal class IsolatedQuickJsWorkerService : Service() {
     override fun onStartCommand(intent: android.content.Intent?, flags: Int, startId: Int): Int = START_NOT_STICKY
 
     override fun onDestroy() {
-        sessions.values.forEach { runCatching { it.engine.terminate() } }
+        sessions.values.forEach {
+            it.api.failPending()
+            runCatching { it.engine.terminate() }
+        }
         sessions.clear()
         if (::handlerThread.isInitialized) handlerThread.quitSafely()
         super.onDestroy()
@@ -54,6 +126,7 @@ internal class IsolatedQuickJsWorkerService : Service() {
             IsolatedWorkerProtocol.START -> start(message)
             IsolatedWorkerProtocol.DELIVER -> deliver(message)
             IsolatedWorkerProtocol.TERMINATE -> terminate(message)
+            IsolatedWorkerProtocol.API_RESULT -> resolveApiResult(message)
         }
         return true
     }
@@ -99,6 +172,11 @@ internal class IsolatedQuickJsWorkerService : Service() {
         } catch (_: Exception) {
             return startFailed(callback, sessionId, "worker launch identity is invalid")
         }
+        val apiSurface = data.getString(IsolatedWorkerProtocol.KEY_API_SURFACE).orEmpty()
+        if (apiSurface.length > WorkerApiLimits.MAX_SURFACE_CHARS || apiSurface.any(Char::isISOControl)) {
+            return startFailed(callback, sessionId, "worker API surface is invalid")
+        }
+        val apiSession = ApiRequestSession(sessionId, callback)
 
         val listener = object : WorkerListener {
             override fun onStarted() = send(callback, IsolatedWorkerProtocol.STARTED, sessionId)
@@ -129,18 +207,25 @@ internal class IsolatedQuickJsWorkerService : Service() {
             }
         }
         val engine = try {
-            NativeWorkerEngine.open(request, script, listener)
+            NativeWorkerEngine.open(
+                request,
+                script,
+                listener,
+                apiSurface,
+            ) { rawRequest -> apiSession.dispatch(endpoint, rawRequest) }
         } catch (_: Exception) {
+            apiSession.failPending()
             return startFailed(callback, sessionId, "native worker could not be opened")
         }
-        if (sessions.putIfAbsent(sessionId, Session(engine)) != null) {
+        if (sessions.putIfAbsent(sessionId, Session(engine, apiSession)) != null) {
+            apiSession.failPending()
             runCatching { engine.terminate() }
             return startFailed(callback, sessionId, "worker session already exists")
         }
         try {
             engine.start()
         } catch (_: Exception) {
-            sessions.remove(sessionId)
+            sessions.remove(sessionId)?.api?.failPending()
             runCatching { engine.terminate() }
             startFailed(callback, sessionId, "native worker could not be started")
         }
@@ -152,14 +237,31 @@ internal class IsolatedQuickJsWorkerService : Service() {
         val session = sessions[sessionId] ?: return
         val eventId = data.getLong(IsolatedWorkerProtocol.KEY_EVENT_ID, -1L)
         val name = data.boundedStringOrNull(IsolatedWorkerProtocol.KEY_EVENT_NAME, 128)
-        val payload = data.boundedStringOrNull(IsolatedWorkerProtocol.KEY_EVENT_PAYLOAD, MAX_EVENT_PAYLOAD_CHARS)
+        val payload = data.boundedStringOrNull(
+            IsolatedWorkerProtocol.KEY_EVENT_PAYLOAD,
+            WorkerApiLimits.MAX_EVENT_PAYLOAD_CHARS,
+        )
         if (eventId < 0L || name.isNullOrEmpty() || name.any(Char::isISOControl) || payload == null) return
         runCatching { session.engine.deliver(eventId, WorkerEvent(name, payload)) }
     }
 
     private fun terminate(message: Message) {
         val sessionId = message.data?.getString(IsolatedWorkerProtocol.KEY_SESSION).orEmpty()
-        sessions.remove(sessionId)?.let { runCatching { it.engine.terminate() } }
+        sessions.remove(sessionId)?.let { session ->
+            session.api.failPending()
+            runCatching { session.engine.terminate() }
+        }
+    }
+
+    private fun resolveApiResult(message: Message) {
+        val data = message.data ?: return
+        val sessionId = data.getString(IsolatedWorkerProtocol.KEY_SESSION).orEmpty()
+        val session = sessions[sessionId] ?: return
+        val requestId = data.getLong(IsolatedWorkerProtocol.KEY_API_REQUEST_ID, -1L)
+        if (requestId <= 0L) return
+        val reply = data.getString(IsolatedWorkerProtocol.KEY_API_REPLY)
+            ?.takeIf { it.toByteArray(Charsets.UTF_8).size <= WorkerApiLimits.MAX_REPLY_BYTES }
+        session.api.pending.remove(requestId)?.complete(reply)
     }
 
     private fun isOwnerProcess(sendingUid: Int): Boolean {
@@ -218,9 +320,5 @@ internal class IsolatedQuickJsWorkerService : Service() {
         value.length == 36 && UUID.fromString(value).toString() == value
     } catch (_: IllegalArgumentException) {
         false
-    }
-
-    companion object {
-        private const val MAX_EVENT_PAYLOAD_CHARS = 65_536
     }
 }

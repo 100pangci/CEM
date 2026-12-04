@@ -1416,15 +1416,16 @@ def build_evidence(paths: list[str], options: InspectOptions) -> dict[str, Any]:
             member["_classes"] for member in group["members"] if member.get("_classes")
         ]
         classes, merge_warnings = merge_classes(all_classes)
-        signers: list[str] = []
-        signatures_verified = None
-        for member in group["members"]:
-            signing = member.get("signing") or {}
-            if signatures_verified is None and signing.get("verified") is not None:
-                signatures_verified = signing.get("verified")
-            for value in _signer_sha256(signing):
-                if value not in signers:
-                    signers.append(value)
+        signing_records = [member.get("signing") or {} for member in group["members"]]
+        verified = [signing.get("verified") for signing in signing_records]
+        signatures_verified = (
+            False if any(value is False for value in verified)
+            else True if all(value is True for value in verified)
+            else None
+        )
+        member_signers = [_signer_sha256(signing) for signing in signing_records]
+        signers = sorted({value for member in member_signers for value in member})
+        signers_match = all(member == [SIGNER_SHA256] for member in member_signers)
         menu: dict[str, Any]
         host: dict[str, Any]
         if expected is None:
@@ -1451,7 +1452,7 @@ def build_evidence(paths: list[str], options: InspectOptions) -> dict[str, Any]:
                     "version_name": group.get("version_name"),
                     "version_code": version_code,
                     "signers": signers,
-                    "signerMatchesCatalog": bool(signers) and all(value == SIGNER_SHA256 for value in signers),
+                    "signerMatchesCatalog": signers_match,
                     "signaturesVerified": signatures_verified,
                     "splits": sorted(
                         (member.get("badging") or {}).get("split_name") or ""
@@ -1721,12 +1722,17 @@ def check_evidence(evidence: dict[str, Any], *, require_all_builds: bool = False
         return errors + ["builds missing"]
     by_code: dict[int, dict[str, Any]] = {}
     for build in builds:
-        identity = build.get("identity") or {}
+        identity = build.get("identity") if isinstance(build, dict) else None
+        if not isinstance(identity, dict):
+            errors.append("build identity missing or invalid")
+            continue
         code = identity.get("version_code")
-        if isinstance(code, int):
-            if code in by_code:
-                errors.append(f"duplicate build {code}")
-            by_code[code] = build
+        if type(code) is not int or code not in EXPECTED_PROFILES:
+            errors.append("no catalog profile for supplied build")
+            continue
+        if code in by_code:
+            errors.append(f"duplicate build {code}")
+        by_code[code] = build
     for code, expected in sorted(EXPECTED_PROFILES.items()):
         build = by_code.get(code)
         if build is None:
@@ -1734,11 +1740,16 @@ def check_evidence(evidence: dict[str, Any], *, require_all_builds: bool = False
                 errors.append(f"build {code} missing")
             continue
         identity = build.get("identity") or {}
-        if identity.get("version_name") != expected["versionName"]:
-            errors.append(f"build {code}: version_name mismatch")
-        signers = identity.get("signers") or []
-        if not signers or any(value != SIGNER_SHA256 for value in signers):
+        if identity.get("package_name") != PACKAGE or identity.get("version_name") != expected["versionName"]:
+            errors.append(f"build {code}: package/version mismatch")
+        if identity.get("signaturesVerified") is not True:
+            errors.append(f"build {code}: signatures unverified")
+        if identity.get("signerMatchesCatalog") is not True or identity.get("signers") != [SIGNER_SHA256]:
             errors.append(f"build {code}: signer mismatch")
+        splits = identity.get("splits")
+        if (not isinstance(splits, list) or not all(isinstance(name, str) for name in splits)
+                or len(set(splits)) != len(splits) or "" not in splits or "chrome" not in splits):
+            errors.append(f"build {code}: invalid split inventory")
         menu = build.get("menu") or {}
         if menu.get("status") != "resolved" or menu.get("catalogMatch") is not True:
             errors.append(f"build {code}: menu unresolved")

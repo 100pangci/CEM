@@ -41,6 +41,18 @@ class ChromeDexFingerprinterTest {
     }
 
     @Test
+    fun multidexDoubleDigitChangesFingerprint() = withTempDirectory { directory ->
+        val common = mapOf("classes.dex" to byteArrayOf(1), "classes2.dex" to byteArrayOf(2))
+        val base = writeApk(directory, "base.apk", common + ("classes10.dex" to byteArrayOf(3)))
+        val changed = writeApk(directory, "changed.apk", common + ("classes10.dex" to byteArrayOf(4)))
+        val fingerprinter = ChromeDexFingerprinter()
+        val original = fingerprinter.fingerprint(base, emptyList())
+
+        assertNotNull(original)
+        assertTrue(original != fingerprinter.fingerprint(changed, emptyList()))
+    }
+
+    @Test
     fun missingDexOrAnyBoundFailureReturnsNoFingerprint() = withTempDirectory { directory ->
         val noDex = writeApk(directory, "no-dex.apk", mapOf("resources.arsc" to byteArrayOf(1, 2, 3)))
         val largeDex = writeApk(directory, "large-dex.apk", mapOf("classes.dex" to byteArrayOf(1, 2, 3, 4)))

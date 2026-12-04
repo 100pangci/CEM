@@ -11,8 +11,8 @@ Evidence sources:
     compiled-manifest attributes;
   * apksigner from the Android SDK (via ``java -jar``) for signature schemes
     and certificate fingerprints;
-  * a small, defensive Python parser for DEX definitions/string tables and
-    ARM64 ELF headers, section headers, dynamic symbols, and dynamic entries.
+  * bounded parsers for DEX definitions/string tables and ARM64 ELF program notes,
+    section headers, dynamic symbols, and dynamic entries; full native entry digests.
 
 Unknown or unavailable evidence is reported as null/unknown/not_executed.  The
 tool does not fill gaps with guessed values.
@@ -79,6 +79,11 @@ CHROME_PACKAGE_PREFIXES = (
 )
 
 JNI_MARKERS = ("JNI_OnLoad", "RegisterNatives")
+HOST_DYNSYM_NAMES = (
+    "WebContents", "RenderFrameHost", "NavigationHandle", "DevToolsAgentHost", "DevToolsSession",
+    "BrowserContext", "Profile", "ScriptInjectionTracker", "URLLoaderFactory", "NetworkService",
+    "ExtensionsBrowserClient", "ExtensionSystem",
+)
 
 TOP_LEVEL_LIMITATIONS = [
     "Static, offline analysis only. APKs are not installed, loaded, or executed, and the archive is never extracted to disk.",
@@ -1451,61 +1456,18 @@ def inspect_archive(path: str, limits: Limits, candidates: list[str]) -> tuple[d
         native_ok = 0
         native_budget = limits.max_native_total_bytes
         for index, info in enumerate(arm64_infos):
+            lib_record = _native_entry_record(info)
             if index >= limits.max_native_entries:
-                native_report["arm64"]["libs"].append(
-                    {
-                        "entry": safe_text(info.filename, 300),
-                        "abi": "arm64-v8a",
-                        "size": info.file_size,
-                        "status": "skipped_limit",
-                        "elf": None,
-                        "section_headers": None,
-                        "dynamic_symbols": None,
-                        "dynamic": None,
-                        "markers": [],
-                        "marker_scan": "unavailable",
-                        "notes": ["beyond max_native_entries"],
-                        "error": None,
-                    }
-                )
-                continue
-            if not _is_parse_safe_name(info.filename):
-                native_report["arm64"]["libs"].append(
-                    {
-                        "entry": safe_text(info.filename, 300),
-                        "abi": "arm64-v8a",
-                        "size": info.file_size,
-                        "status": "skipped_unsafe_name",
-                        "elf": None,
-                        "section_headers": None,
-                        "dynamic_symbols": None,
-                        "dynamic": None,
-                        "markers": [],
-                        "marker_scan": "unavailable",
-                        "notes": [],
-                        "error": None,
-                    }
-                )
-                continue
-            if native_budget <= 0:
-                lib_status = "skipped_limit"
-                lib_record = {
-                    "entry": safe_text(info.filename, 300),
-                    "abi": "arm64-v8a",
-                    "size": info.file_size,
-                    "status": lib_status,
-                    "elf": None,
-                    "section_headers": None,
-                    "dynamic_symbols": None,
-                    "dynamic": None,
-                    "markers": [],
-                    "marker_scan": "unavailable",
-                    "notes": ["max_native_total_bytes exhausted"],
-                    "error": None,
-                }
+                lib_record.update(status="skipped_limit", notes=["beyond max_native_entries"])
+            elif not _is_parse_safe_name(info.filename):
+                lib_record["status"] = "skipped_unsafe_name"
+            elif info.file_size > limits.max_native_bytes:
+                lib_record.update(status="size_limit", notes=["entry exceeds max_native_bytes"])
+            elif info.file_size > native_budget:
+                lib_record.update(status="skipped_limit", notes=["entry exceeds remaining max_native_total_bytes"])
             else:
+                native_budget -= info.file_size
                 lib_record = parse_elf_from_zip(archive, info, limits)
-                native_budget -= min(info.file_size, limits.max_native_bytes)
                 native_analyzed += 1
                 if lib_record.get("status") in ("ok", "partial"):
                     native_ok += 1
@@ -1918,27 +1880,96 @@ def _cstr(blob: bytes, offset: int, limit: int = 512) -> str | None:
     return blob[offset:end].decode("utf-8", "replace")
 
 
-def _scan_stream_markers(archive: zipfile.ZipFile, info: zipfile.ZipInfo, maximum: int) -> tuple[set[str], bool]:
+def _fingerprint_native_entry(
+    archive: zipfile.ZipFile, info: zipfile.ZipInfo, scan_markers: bool,
+) -> tuple[str | None, set[str]]:
+    """Hash the uncompressed entry only after a complete, CRC-checked read."""
+    digest = hashlib.sha256()
     found: set[str] = set()
-    read_total = 0
+    total = 0
     tail = b""
     try:
         with archive.open(info, "r") as handle:
-            while read_total <= maximum:
-                chunk = handle.read(1024 * 1024)
-                if not chunk:
-                    break
-                read_total += len(chunk)
-                window = tail + chunk
-                for marker in JNI_MARKERS:
-                    if marker.encode("ascii") in window:
-                        found.add(marker)
-                tail = window[-64:]
-                if read_total > maximum:
-                    return found, False
-    except (RuntimeError, zipfile.BadZipFile, OSError, EOFError):
-        return found, False
-    return found, True
+            while chunk := handle.read(1024 * 1024):
+                total += len(chunk)
+                if total > info.file_size:
+                    return None, found
+                digest.update(chunk)
+                if scan_markers:
+                    window = tail + chunk
+                    for marker in JNI_MARKERS:
+                        if marker.encode("ascii") in window:
+                            found.add(marker)
+                    tail = window[-64:]
+    except (ValueError, RuntimeError, zipfile.BadZipFile, OSError, EOFError, zlib.error):
+        return None, found
+    return (digest.hexdigest() if total == info.file_size else None), found
+
+
+def _gnu_build_id(
+    archive: zipfile.ZipFile, info: zipfile.ZipInfo, phoff: int, phentsize: int, phnum: int,
+) -> dict[str, str | None]:
+    """Read GNU build-ID notes from bounded PT_NOTE ranges, even without section headers."""
+    def result(status: str, value: str | None = None) -> dict[str, str | None]:
+        return {"status": status, "value": value}
+
+    if phnum == 0:
+        return result("absent" if phoff == 0 else "invalid")
+    if phnum > 1024:
+        return result("limit")
+    table_size = phnum * phentsize
+    if phoff < 64 or phentsize != 56 or phoff + table_size > info.file_size:
+        return result("invalid")
+    table, errors = _read_section_data(archive, info, [("phdr", phoff, table_size)])
+    if errors:
+        return result("unavailable")
+
+    notes: dict[tuple[int, int], int] = {}
+    for index in range(phnum):
+        kind, _, offset, _, _, size, _, alignment = struct.unpack_from("<IIQQQQQQ", table["phdr"], index * 56)
+        if kind != 4 or size == 0:  # PT_NOTE
+            continue
+        if offset + size > info.file_size or alignment not in (0, 1, 4, 8):
+            return result("invalid")
+        alignment = max(alignment, 4)
+        key = (offset, size)
+        if key in notes and notes[key] != alignment:
+            return result("invalid")
+        notes[key] = alignment
+    if len(notes) > 64 or sum(size for _, size in notes) > 256 * 1024:
+        return result("limit")
+
+    ordered = sorted(notes)
+    if any(offset + size > next_offset for (offset, size), (next_offset, _) in zip(ordered, ordered[1:])):
+        return result("invalid")
+    requests = [(str(index), offset, size) for index, (offset, size) in enumerate(ordered)]
+    payloads, errors = _read_section_data(archive, info, requests) if requests else ({}, [])
+    if errors:
+        return result("unavailable")
+
+    values: set[str] = set()
+    for index, key in enumerate(ordered):
+        data = payloads[str(index)]
+        alignment = notes[key]
+        cursor = 0
+        while cursor < len(data):
+            if len(data) - cursor < 12:
+                return result("invalid")
+            name_size, desc_size, kind = struct.unpack_from("<III", data, cursor)
+            name_start = cursor + 12
+            name_end = name_start + name_size
+            desc_start = (name_end + alignment - 1) & -alignment
+            desc_end = desc_start + desc_size
+            cursor = (desc_end + alignment - 1) & -alignment
+            if cursor > len(data):
+                return result("invalid")
+            if kind == 3 and name_size == 4 and data[name_start:name_end] == b"GNU\0":
+                if not 0 < desc_size <= 64:
+                    return result("invalid")
+                values.add(data[desc_start:desc_end].hex())
+    if len(values) > 1:
+        return result("ambiguous")
+    return result("present", next(iter(values))) if values else result("absent")
 
 
 def _read_section_data(
@@ -1972,15 +2003,13 @@ def _read_section_data(
     return result, notes
 
 
-def parse_elf_from_zip(
-    archive: zipfile.ZipFile,
-    info: zipfile.ZipInfo,
-    limits: Limits,
-) -> dict[str, Any]:
-    record: dict[str, Any] = {
+def _native_entry_record(info: zipfile.ZipInfo) -> dict[str, Any]:
+    return {
         "entry": safe_text(info.filename, 300),
         "abi": "arm64-v8a",
         "size": info.file_size,
+        "sha256": None,
+        "build_id": {"status": "unavailable", "value": None},
         "status": "invalid",
         "elf": None,
         "section_headers": None,
@@ -1991,6 +2020,14 @@ def parse_elf_from_zip(
         "notes": [],
         "error": None,
     }
+
+
+def parse_elf_from_zip(
+    archive: zipfile.ZipFile,
+    info: zipfile.ZipInfo,
+    limits: Limits,
+) -> dict[str, Any]:
+    record = _native_entry_record(info)
     if info.flag_bits & 0x1:
         record["status"] = "encrypted"
         record["notes"].append("encrypted ZIP entry")
@@ -2050,12 +2087,12 @@ def parse_elf_from_zip(
             e_machine,
             e_version,
             _e_entry,
-            _e_phoff,
+            e_phoff,
             e_shoff,
             _e_flags,
             e_ehsize,
-            _e_phentsize,
-            _e_phnum,
+            e_phentsize,
+            e_phnum,
             e_shentsize,
             e_shnum,
             e_shstrndx,
@@ -2087,6 +2124,16 @@ def parse_elf_from_zip(
         )
         return record
 
+    scan_markers = info.file_size <= limits.max_marker_scan_bytes
+    record["sha256"], markers_found = _fingerprint_native_entry(archive, info, scan_markers)
+    if record["sha256"] is None:
+        record.update(status="error", error="incomplete or corrupt native ZIP entry")
+        return record
+    if e_ehsize >= 64:
+        record["build_id"] = _gnu_build_id(archive, info, e_phoff, e_phentsize, e_phnum)
+    if scan_markers:
+        record["marker_scan"] = "full_file"
+
     if e_ehsize < 64 or e_shoff == 0 or e_shnum == 0 or e_shentsize < 64:
         record["status"] = "partial"
         record["section_headers"] = False
@@ -2100,10 +2147,6 @@ def parse_elf_from_zip(
             "java_export_samples": [],
         }
         record["dynamic"] = {"status": "unavailable", "needed": None, "soname": None}
-        markers_found: set[str] = set()
-        if info.file_size <= limits.max_marker_scan_bytes:
-            markers_found, complete = _scan_stream_markers(archive, info, limits.max_marker_scan_bytes)
-            record["marker_scan"] = "full_file" if complete else "partial"
         for marker in JNI_MARKERS:
             present = marker in markers_found
             record["markers"].append(
@@ -2204,44 +2247,57 @@ def parse_elf_from_zip(
     dynstr_data = section_data.get("dynstr") or section_data.get("dynstr_dynamic")
     dynamic_data = section_data.get("dynamic")
 
-    symbol_names: set[str] = set()
     defined_names: set[str] = set()
     referenced_names: set[str] = set()
     java_exports: list[str] = []
+    java_export_count = 0
+    host_name_matches = dict.fromkeys(HOST_DYNSYM_NAMES, 0)
     defined_count = 0
     undefined_count = 0
     global_function_count = 0
     symbol_count = 0
-    dynsym_available = dynsym_data is not None and dynstr_data is not None
+    dynsym_available = (
+        dynsym is not None and dynsym["entsize"] == 24 and dynsym_data is not None
+        and len(dynsym_data) == dynsym["size"] and len(dynsym_data) % 24 == 0
+        and dynstr is not None and section_data.get("dynstr") is not None
+        and len(section_data["dynstr"]) == dynstr["size"]
+    )
     if dynsym_available:
+        symbol_strings = section_data["dynstr"]
         count = min(len(dynsym_data) // 24, 1_000_000)
         symbol_count = count
         for index in range(count):
             entry_offset = index * 24
             try:
-                st_name, st_info, _st_other, st_shndx, _st_value, _st_size = struct.unpack_from(
+                st_name, st_info, st_other, st_shndx, _st_value, _st_size = struct.unpack_from(
                     "<IBBHQQ", dynsym_data, entry_offset
                 )
             except struct.error:
                 break
-            name = _cstr(dynstr_data, st_name)
+            name = _cstr(symbol_strings, st_name)
             if not name:
                 continue
-            symbol_names.add(name)
             defined = st_shndx != 0
             if defined:
                 defined_count += 1
-                defined_names.add(name)
+                if name in JNI_MARKERS:
+                    defined_names.add(name)
             else:
                 undefined_count += 1
-                referenced_names.add(name)
+                if name in JNI_MARKERS:
+                    referenced_names.add(name)
             binding = st_info >> 4
             sym_type = st_info & 0x0F
-            if defined and binding in (1, 2) and sym_type == 2:
+            visibility = st_other & 3
+            if defined and binding in (1, 2) and sym_type == 2 and visibility in (0, 3):
                 global_function_count += 1
-            if name.startswith("Java_") and defined and sym_type == 2 and binding in (1, 2):
-                if len(java_exports) < 20:
-                    java_exports.append(name)
+                for anchor in HOST_DYNSYM_NAMES:
+                    if anchor in name:
+                        host_name_matches[anchor] += 1
+                if name.startswith("Java_"):
+                    java_export_count += 1
+                    if len(java_exports) < 20:
+                        java_exports.append(name)
 
     record["dynamic_symbols"] = {
         "status": "available" if dynsym_available else ("unavailable" if not dynsym else "invalid"),
@@ -2249,8 +2305,10 @@ def parse_elf_from_zip(
         "defined_count": defined_count if dynsym_available else None,
         "undefined_count": undefined_count if dynsym_available else None,
         "global_function_count": global_function_count if dynsym_available else None,
-        "java_export_count": len(java_exports) if dynsym_available else None,
+        "java_export_count": java_export_count if dynsym_available else None,
         "java_export_samples": safe_list(java_exports, 20),
+        "host_export_name_matches": host_name_matches if dynsym_available else None,
+        "scan_complete": dynsym_available and symbol_count * 24 == len(dynsym_data),
     }
 
     needed: list[str] | None = None
@@ -2280,16 +2338,10 @@ def parse_elf_from_zip(
     marker_present = {
         marker: (marker.encode("ascii") + b"\x00") in marker_bytes for marker in JNI_MARKERS
     }
-    full_scan_found: set[str] = set()
-    if info.file_size <= limits.max_marker_scan_bytes:
-        full_scan_found, scan_complete = _scan_stream_markers(archive, info, limits.max_marker_scan_bytes)
-        record["marker_scan"] = "full_file" if scan_complete else "partial"
-        for marker in full_scan_found:
-            marker_present[marker] = True
-    elif dynstr_data is not None:
+    for marker in markers_found:
+        marker_present[marker] = True
+    if not scan_markers and dynstr_data is not None:
         record["marker_scan"] = "dynamic_strings"
-    else:
-        record["marker_scan"] = "unavailable"
 
     for marker in JNI_MARKERS:
         defined = marker in defined_names if dynsym_available else None

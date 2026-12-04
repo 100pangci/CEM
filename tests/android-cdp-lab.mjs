@@ -324,6 +324,9 @@ async function runBrowserEntry() {
     browserSocketReachable: true,
     browserWebSocketUsesGuid: wsUrl.pathname !== '/devtools/browser',
     protocolVersion: browserVersion.protocolVersion,
+    chromiumRevision: typeof browserVersion.revision === 'string' && /^@?[a-f0-9]{40}$/i.test(browserVersion.revision)
+      ? browserVersion.revision.replace(/^@/, '').toLowerCase()
+      : null,
     pageTargetsEnumeratedOrAttached: false,
     productionIdentityVerified: false,
   }, null, 2));

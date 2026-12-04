@@ -56,19 +56,24 @@ internal fun extensionPageManager(
 ): ExtensionPageManager = ExtensionPageManager(InstallationPageCatalog(lookup), policy = policy)
 
 /**
- * Explicit opt-in scope for the experimental page host.
+ * Explicit scope for the page host.
  *
- * The default is fully disabled. Until WebRTC and other non-URLLoader network
- * paths are proven isolated, only CEM-owned fixtures may be allowlisted for
- * validation. [experimentalAll] is a deliberate opt-in, never the default.
+ * Production may expose installed popup/options documents in a static-only mode.
+ * Script execution remains disabled unless an explicitly named fixture or
+ * experimental policy opts into it. This keeps the default production page
+ * entry from gaining WebRTC or other script-driven network paths.
  */
 internal data class ExtensionPageHostPolicy(
     val allowedExtensionIds: Set<String> = emptySet(),
     val allowAllInstalledExtensions: Boolean = false,
+    val javaScriptEnabled: Boolean = false,
 ) {
     init {
         require(allowedExtensionIds.all { InstallPaths.isExtensionId(it) }) {
             "allowed page extension ids must be valid extension ids"
+        }
+        require(!javaScriptEnabled || allowAllInstalledExtensions || allowedExtensionIds.isNotEmpty()) {
+            "script-enabled page hosting requires an explicit extension scope"
         }
     }
 
@@ -80,10 +85,17 @@ internal data class ExtensionPageHostPolicy(
 
     companion object {
         val disabled = ExtensionPageHostPolicy()
-        val experimentalAll = ExtensionPageHostPolicy(allowAllInstalledExtensions = true)
+        /** Installed popup/options documents are exposed with scripts disabled. */
+        val productionStaticPages = ExtensionPageHostPolicy(allowAllInstalledExtensions = true)
+        /** Deliberate opt-in for local security and rendering experiments. */
+        val experimentalAll = ExtensionPageHostPolicy(
+            allowAllInstalledExtensions = true,
+            javaScriptEnabled = true,
+        )
 
+        /** Test-only fixture scope; this is the only supported script-enabled allowlist. */
         fun fixtures(vararg extensionIds: String): ExtensionPageHostPolicy =
-            ExtensionPageHostPolicy(extensionIds.toSet())
+            ExtensionPageHostPolicy(extensionIds.toSet(), javaScriptEnabled = true)
     }
 }
 
@@ -232,6 +244,7 @@ internal class ExtensionPageManager(
             pagePath = declaration.path,
             startUrl = ExtensionPageUrl.startUrl(request.extensionId, declaration.path),
             presentation = declaration.presentation,
+            javaScriptEnabled = policy.javaScriptEnabled,
             capabilities = ExtensionPageCapabilities.current,
         )
         pending[token] = PendingLaunch(info, installation.reference, expiresAt)
@@ -403,7 +416,7 @@ internal class ExtensionPageManager(
         return ExtensionPageLoadResult.Loaded(
             mime = ExtensionPageSecurityPolicy.mimeFor(path),
             bytes = bytes,
-            headers = ExtensionPageSecurityPolicy.responseHeaders(),
+            headers = ExtensionPageSecurityPolicy.responseHeaders(session.info.javaScriptEnabled),
         )
     }
 

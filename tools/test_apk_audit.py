@@ -144,6 +144,8 @@ def make_elf64_aarch64(machine: int = 183) -> bytes:
         b"JNI_OnLoad\x00",
         b"RegisterNatives\x00",
         b"Java_com_example_Probe_run\x00",
+        b"_ZN7content15RenderFrameHost7exampleEv\x00",
+        b"_ZN7content11WebContents7exampleEv\x00",
         b"libfoo.so\x00",
         b"libbar.so\x00",
     ]
@@ -159,14 +161,16 @@ def make_elf64_aarch64(machine: int = 183) -> bytes:
     dynstr_off = 64
     dynsym_off = (dynstr_off + len(dynstr) + 7) & ~7
 
-    def symbol(name: str, shndx: int, info: int = 0x12) -> bytes:
-        return struct.pack("<IBBHQQ", offsets[name], info, 0, shndx, 0x1000, 4)
+    def symbol(name: str, shndx: int, visibility: int = 0) -> bytes:
+        return struct.pack("<IBBHQQ", offsets[name], 0x12, visibility, shndx, 0x1000, 4)
 
     dynsym = (
         struct.pack("<IBBHQQ", 0, 0, 0, 0, 0, 0)
         + symbol("JNI_OnLoad", 1)
         + symbol("RegisterNatives", 0)
         + symbol("Java_com_example_Probe_run", 1)
+        + symbol("_ZN7content15RenderFrameHost7exampleEv", 1)
+        + symbol("_ZN7content11WebContents7exampleEv", 1, visibility=2)
     )
     dynamic_off = (dynsym_off + len(dynsym) + 7) & ~7
     dynamic = b"".join(
@@ -336,12 +340,65 @@ class ElfTests(unittest.TestCase):
         self.assertTrue(record["elf"]["aarch64"])
         self.assertEqual(record["dynamic"]["needed"], ["libfoo.so"])
         self.assertEqual(record["dynamic"]["soname"], "libbar.so")
-        self.assertGreaterEqual(record["dynamic_symbols"]["java_export_count"], 1)
+        self.assertEqual(record["dynamic_symbols"]["java_export_count"], 1)
+        host_names = record["dynamic_symbols"]["host_export_name_matches"]
+        self.assertEqual(host_names["RenderFrameHost"], 1)
+        self.assertEqual(host_names["WebContents"], 0)  # Hidden, not part of the dynamic ABI.
         markers = {marker["name"]: marker for marker in record["markers"]}
         self.assertEqual(markers["JNI_OnLoad"]["availability"], "defined_symbol")
         self.assertTrue(markers["JNI_OnLoad"]["defined"])
         self.assertEqual(markers["RegisterNatives"]["availability"], "referenced_symbol")
         self.assertTrue(markers["RegisterNatives"]["referenced"])
+
+    @staticmethod
+    def _note_elf(*payloads: bytes) -> bytes:
+        data = bytearray(64 + len(payloads) * 56)
+        data[:7] = b"\x7fELF\x02\x01\x01"
+        struct.pack_into("<HHIQQQIHHHHHH", data, 16, 3, 183, 1, 0, 64, 0, 0, 64, 56, len(payloads), 0, 0, 0)
+        for index, payload in enumerate(payloads):
+            struct.pack_into("<IIQQQQQQ", data, 64 + index * 56, 4, 4, len(data), 0, 0, len(payload), len(payload), 4)
+            data.extend(payload)
+        return bytes(data)
+
+    @staticmethod
+    def _note(value: bytes) -> bytes:
+        return struct.pack("<III", 4, len(value), 3) + b"GNU\0" + value + bytes(-len(value) % 4)
+
+    def test_fingerprints_stripped_elf_via_program_headers(self) -> None:
+        data = self._note_elf(self._note(b"\x01\x02\x03"))
+        record = self._parse(data)
+        self.assertEqual(record["status"], "partial")
+        self.assertEqual(record["build_id"], {"status": "present", "value": "010203"})
+        self.assertEqual(record["sha256"], hashlib.sha256(data).hexdigest())
+        changed = data + b"extra content"
+        updated = self._parse(changed)
+        self.assertEqual(updated["build_id"], record["build_id"])
+        self.assertNotEqual(updated["sha256"], record["sha256"])
+
+    def test_invalid_or_conflicting_build_id_never_produces_value(self) -> None:
+        for status, payloads in (
+            ("invalid", (self._note(b"123")[:-2],)),
+            ("ambiguous", (self._note(b"1234"), self._note(b"5678"))),
+            ("limit", (bytes(256 * 1024 + 1),)),
+        ):
+            with self.subTest(status=status):
+                record = self._parse(self._note_elf(*payloads))
+                self.assertEqual(record["build_id"], {"status": status, "value": None})
+
+    def test_corrupt_zip_entry_never_yields_native_identity_or_abi(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            apk = Path(tmp) / "elf.apk"
+            name = "lib/arm64-v8a/libprobe.so"
+            data = self._note_elf(self._note(b"1234")) + bytes(8192)
+            write_zip(apk, [(name, data)])
+            with zipfile.ZipFile(apk) as archive:
+                info = archive.getinfo(name)
+                info.CRC ^= 1
+                record = apk_audit.parse_elf_from_zip(archive, info, apk_audit.Limits())
+        self.assertEqual(record["status"], "error")
+        self.assertIsNone(record["sha256"])
+        self.assertIsNone(record["build_id"]["value"])
+        self.assertIsNone(record["dynamic_symbols"])
 
     def test_wrong_machine_is_not_arm64(self) -> None:
         record = self._parse(make_elf64_aarch64(machine=62))
@@ -711,6 +768,22 @@ class CliTests(unittest.TestCase):
             self.assertNotEqual(record["dex"]["status"], "ok")
             for candidate in record["dex"]["candidates"].values():
                 self.assertEqual(candidate["status"], "unknown")
+
+    def test_native_fingerprint_respects_remaining_budget(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            apk = Path(tmp) / "sample.apk"
+            out = Path(tmp) / "evidence.json"
+            elf = make_elf64_aarch64()
+            write_sample_apk(apk, extra_entries=[("lib/arm64-v8a/libsecond.so", elf)])
+            completed = self.run_cli(
+                "--no-external-tools", "--max-native-total-bytes", str(len(elf) + 1),
+                "--out", str(out), str(apk),
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            libs = json.loads(out.read_text(encoding="utf-8"))["apks"][0]["native"]["arm64"]["libs"]
+            self.assertEqual(libs[0]["sha256"], hashlib.sha256(elf).hexdigest())
+            self.assertEqual(libs[1]["status"], "skipped_limit")
+            self.assertIsNone(libs[1]["sha256"])
 
     def test_invalid_zip_is_error_but_json_is_written(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

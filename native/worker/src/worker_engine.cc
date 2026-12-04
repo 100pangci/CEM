@@ -45,6 +45,9 @@ constexpr size_t kHardMaxJobsPerEvent = 4096u;
 constexpr size_t kHardMaxPendingEvents = 1u;
 constexpr size_t kHardMaxModules = 128u;
 constexpr size_t kHardMaxModuleGraphBytes = 2u * 1024u * 1024u;
+constexpr size_t kHardMaxApiRequestBytes = 64u * 1024u;
+constexpr size_t kHardMaxApiReplyBytes = 256u * 1024u;
+constexpr size_t kHardMaxApiSurfaceBytes = 16u * 1024u;
 constexpr size_t kHardMaxIdleWorkPerSecond = 16384u;
 
 constexpr char kPrelude[] = R"CEMJS((function () {
@@ -187,11 +190,122 @@ constexpr char kPrelude[] = R"CEMJS((function () {
     debug: function () { log('debug', Array.prototype.slice.call(arguments)); }
   });
 
+  const apiHost = g.__cemApiHost;
+  const apiSurfaceText = g.__cemApiSurface;
+  try { delete g.__cemApiHost; delete g.__cemApiSurface; } catch (_) {}
+  let apiLastError;
+  const apiEventListeners = new Map();
+  if (apiHost && typeof apiHost.request === 'function' && typeof apiSurfaceText === 'string') {
+    const surface = JSON.parse(apiSurfaceText);
+    const chrome = Object.create(null);
+    const runtime = Object.create(null);
+    const namespaces = [chrome, runtime];
+    chrome.runtime = runtime;
+    Object.defineProperty(runtime, 'lastError', { enumerable: true, get: function () { return apiLastError; } });
+
+    function extractCallback(args) {
+      return typeof args[args.length - 1] === 'function' ? args.pop() : undefined;
+    }
+    function fromCallback(promise, callback, voidResult) {
+      if (callback === undefined) return voidResult ? promise.then(function () {}) : promise;
+      promise.then(function (value) {
+        if (voidResult) callback(); else callback(value);
+      }, function (error) {
+        const previous = apiLastError;
+        apiLastError = Object.freeze({ message: error.message });
+        try { callback(); } finally { apiLastError = previous; }
+      });
+      return undefined;
+    }
+    function putMember(path, value) {
+      if (typeof path !== 'string') return false;
+      const parts = path.split('.');
+      if (parts.length < 2 || parts.length > 3 || parts.some(function (part) {
+        return !/^[a-zA-Z][a-zA-Z0-9_]*$/.test(part) || part === 'constructor' || part === 'prototype';
+      })) return false;
+      let space = chrome;
+      for (const part of parts.slice(0, -1)) {
+        if (!Object.hasOwn(space, part)) {
+          space[part] = Object.create(null);
+          namespaces.push(space[part]);
+        }
+        space = space[part];
+        if (!namespaces.includes(space)) return false;
+      }
+      const key = parts[parts.length - 1];
+      if (Object.hasOwn(space, key)) return false;
+      space[key] = value;
+      return true;
+    }
+    function asyncMethod(method, min, max, voidResult) {
+      return function () {
+        const args = Array.prototype.slice.call(arguments);
+        const callback = extractCallback(args);
+        while (args.length > min && args[args.length - 1] === undefined) args.pop();
+        const result = Promise.resolve().then(function () {
+          if (args.length < min || args.length > max || args.some(function (arg) { return typeof arg === 'function'; })) {
+            throw new TypeError('Invalid arguments for this API.');
+          }
+          const reply = JSON.parse(apiHost.request.call(apiHost, JSON.stringify({ method: method, args: args })));
+          if (Object.hasOwn(reply, 'error')) {
+            const errors = {
+              PERMISSION_DENIED: 'The extension does not have permission for this API.',
+              INVALID_ARGUMENTS: 'Invalid arguments for this API.',
+              LIMIT_EXCEEDED: 'Extension API request is too large.',
+              QUOTA_EXCEEDED: 'Extension storage quota exceeded.',
+              STORAGE_ERROR: 'Unable to commit or read extension storage.',
+              API_UNAVAILABLE: 'This API is not supported.'
+            };
+            throw new Error(Object.hasOwn(errors, reply.error) ? errors[reply.error] : 'Extension API request failed.');
+          }
+          if (!Object.hasOwn(reply, 'value')) throw new Error('Invalid extension API reply.');
+          return reply.value;
+        });
+        return fromCallback(result, callback, voidResult === true);
+      };
+    }
+    function addApiEvent(name) {
+      const listeners = new Set();
+      const event = Object.freeze({
+        addListener: function (listener) {
+          if (typeof listener !== 'function') throw new TypeError('Expected an event listener.');
+          listeners.add(listener);
+        },
+        removeListener: function (listener) { listeners.delete(listener); },
+        hasListener: function (listener) { return listeners.has(listener); },
+        hasListeners: function () { return listeners.size > 0; }
+      });
+      if (putMember(name, event)) apiEventListeners.set(name, listeners);
+    }
+    for (const row of surface.methods || []) {
+      if (!Array.isArray(row) || row.length < 3 || typeof row[0] !== 'string' ||
+          !Number.isInteger(row[1]) || !Number.isInteger(row[2]) || row[1] < 0 || row[2] < row[1]) continue;
+      putMember(row[0], asyncMethod(row[0], row[1], row[2], row[3] === true));
+    }
+    for (const name of surface.events || []) addApiEvent(name);
+    namespaces.forEach(function (space) { Object.freeze(space); });
+    Object.defineProperty(g, 'chrome', { value: chrome });
+  }
+
+  function dispatchApiEvent(name, payload) {
+    const listeners = apiEventListeners.get(name);
+    if (listeners === undefined) return false;
+    let args;
+    try { args = JSON.parse(payload); } catch (_) { return false; }
+    if (!Array.isArray(args)) return false;
+    for (const listener of Array.from(listeners)) {
+      try { listener.apply(undefined, args); } catch (_) {}
+    }
+    // Browser API notifications are valid even when the extension has no listeners.
+    return true;
+  }
+
   function dispatch(name, payload) {
+    const apiNotification = dispatchApiEvent(name, payload);
     let handlers = listeners.get(name);
     handlers = handlers === undefined ? [] : handlers.slice();
     if (name === 'message' && typeof g.onmessage === 'function') handlers.push(g.onmessage);
-    if (handlers.length === 0) return false;
+    if (handlers.length === 0) return apiNotification;
     const event = Object.freeze({ type: name, data: payload });
     return Promise.all(handlers.map(function (handler) {
       return Promise.resolve().then(function () { return handler.call(g, event); });
@@ -396,13 +510,17 @@ class EngineImpl final : public Engine,
              std::shared_ptr<EventSink> sink,
              Limits limits,
              bool is_module,
-             std::shared_ptr<ModuleResolver> module_resolver)
+             std::shared_ptr<ModuleResolver> module_resolver,
+             std::shared_ptr<ApiDispatcher> api_dispatcher,
+             std::string api_surface)
       : source_(std::move(source)),
         source_name_(std::move(source_name)),
         sink_(std::move(sink)),
         limits_(limits),
         is_module_(is_module),
         module_resolver_(std::move(module_resolver)),
+        api_dispatcher_(std::move(api_dispatcher)),
+        api_surface_(std::move(api_surface)),
         module_count_(is_module ? 1u : 0u),
         module_graph_bytes_loaded_(source_.size()) {}
 
@@ -688,6 +806,7 @@ class EngineImpl final : public Engine,
       ReportFatal("context allocation failed");
       return;
     }
+    JS_SetContextOpaque(context_, this);
     if (!RemoveGlobal("SharedArrayBuffer") || !RemoveGlobal("Atomics") ||
         !RemoveGlobal("WebAssembly")) {
       ReportFatal("worker intrinsic setup failed");
@@ -1142,6 +1261,30 @@ class EngineImpl final : public Engine,
       TakeException(context_);
       return false;
     }
+    if (api_dispatcher_ != nullptr && !api_surface_.empty()) {
+      JSValue api_host = JS_NewObject(context_);
+      if (JS_IsException(api_host)) {
+        JS_FreeValue(context_, global);
+        TakeException(context_);
+        return false;
+      }
+      if (JS_SetPropertyStr(context_, api_host, "request",
+                            JS_NewCFunction(context_, &EngineImpl::ApiRequestFunction,
+                                            "__cemApiRequest", 1)) < 0) {
+        JS_FreeValue(context_, api_host);
+        JS_FreeValue(context_, global);
+        TakeException(context_);
+        return false;
+      }
+      if (JS_SetPropertyStr(context_, global, "__cemApiHost", api_host) < 0 ||
+          JS_SetPropertyStr(context_, global, "__cemApiSurface",
+                            JS_NewStringLen(context_, api_surface_.data(),
+                                            api_surface_.size())) < 0) {
+        JS_FreeValue(context_, global);
+        TakeException(context_);
+        return false;
+      }
+    }
     JS_FreeValue(context_, global);
 
     JS_UpdateStackTop(runtime_);
@@ -1294,6 +1437,47 @@ class EngineImpl final : public Engine,
     return 0;
   }
 
+  static JSValue ApiRequestFunction(JSContext* context,
+                                    JSValueConst /*this_value*/,
+                                    int argc,
+                                    JSValueConst* argv) {
+    auto* engine = static_cast<EngineImpl*>(JS_GetContextOpaque(context));
+    if (engine == nullptr || engine->api_dispatcher_ == nullptr) {
+      return JS_ThrowInternalError(context, "extension API bridge is unavailable");
+    }
+    if (argc != 1 || !JS_IsString(argv[0])) {
+      return JS_ThrowTypeError(context, "extension API request must be a JSON string");
+    }
+    size_t request_size = 0;
+    const char* request_text = JS_ToCStringLen(context, &request_size, argv[0]);
+    if (request_text == nullptr) return JS_EXCEPTION;
+    if (request_size == 0 || request_size > kHardMaxApiRequestBytes) {
+      JS_FreeCString(context, request_text);
+      return JS_ThrowRangeError(context, "extension API request exceeds its byte limit");
+    }
+    std::string request(request_text, request_size);
+    JS_FreeCString(context, request_text);
+    if (!IsValidUtf8(request)) {
+      return JS_ThrowTypeError(context, "extension API request is not valid UTF-8");
+    }
+
+    std::string reply;
+    bool dispatched = false;
+    try {
+      dispatched = engine->api_dispatcher_->DispatchApi(request, &reply);
+    } catch (...) {
+      dispatched = false;
+    }
+    if (!dispatched) {
+      return JS_ThrowInternalError(context, "extension API request failed");
+    }
+    if (reply.empty() || reply.size() > kHardMaxApiReplyBytes ||
+        !IsValidUtf8(reply)) {
+      return JS_ThrowRangeError(context, "extension API reply is invalid or too large");
+    }
+    return JS_NewStringLen(context, reply.data(), reply.size());
+  }
+
   static JSValue NowFunction(JSContext* context,
                              JSValueConst /*this_val*/,
                              int /*argc*/,
@@ -1307,6 +1491,8 @@ class EngineImpl final : public Engine,
   const Limits limits_;
   const bool is_module_;
   const std::shared_ptr<ModuleResolver> module_resolver_;
+  const std::shared_ptr<ApiDispatcher> api_dispatcher_;
+  const std::string api_surface_;
   size_t module_count_ = 0;
   size_t module_graph_bytes_loaded_ = 0;
 
@@ -1341,7 +1527,9 @@ std::shared_ptr<Engine> CreateEngine(
     const Limits& limits,
     std::string* error,
     bool is_module,
-    std::shared_ptr<ModuleResolver> module_resolver) {
+    std::shared_ptr<ModuleResolver> module_resolver,
+    std::shared_ptr<ApiDispatcher> api_dispatcher,
+    std::string api_surface) {
   const auto fail = [error](const char* reason) -> std::shared_ptr<Engine> {
     if (error != nullptr) *error = reason;
     return nullptr;
@@ -1364,6 +1552,15 @@ std::shared_ptr<Engine> CreateEngine(
   }
   if (is_module && source.size() > limits.max_module_graph_bytes) {
     return fail("module graph exceeds the fixed byte limit");
+  }
+  if (api_surface.size() > kHardMaxApiSurfaceBytes) {
+    return fail("worker API surface exceeds the fixed byte limit");
+  }
+  if (!IsValidUtf8(api_surface)) {
+    return fail("worker API surface is not valid UTF-8");
+  }
+  if (!api_surface.empty() && api_dispatcher == nullptr) {
+    return fail("worker API dispatcher is required for a non-empty surface");
   }
   if (sink == nullptr) return fail("event sink is required");
   if (limits.memory_limit_bytes == 0 || limits.stack_limit_bytes == 0 ||
@@ -1391,7 +1588,9 @@ std::shared_ptr<Engine> CreateEngine(
   if (error != nullptr) error->clear();
   return std::make_shared<EngineImpl>(std::move(source), std::move(source_name),
                                       std::move(sink), limits, is_module,
-                                      std::move(module_resolver));
+                                      std::move(module_resolver),
+                                      std::move(api_dispatcher),
+                                      std::move(api_surface));
 }
 
 }  // namespace cem::worker

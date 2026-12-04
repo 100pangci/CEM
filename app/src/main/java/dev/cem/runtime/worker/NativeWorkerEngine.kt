@@ -16,6 +16,7 @@ internal interface NativeWorkerCallback {
     fun onEventSettled(eventId: Long, outcome: Int, reason: String)
     fun onExited(reason: String)
     fun resolveModule(canonicalPath: String): ByteArray?
+    fun dispatchApi(request: String): ByteArray?
 }
 
 /**
@@ -54,9 +55,17 @@ internal object NativeWorkerEngine : WorkerEngine {
         request: WorkerLaunch,
         script: WorkerScript,
         listener: WorkerListener,
+    ): WorkerEngineHandle = open(request, script, listener, "", null)
+
+    fun open(
+        request: WorkerLaunch,
+        script: WorkerScript,
+        listener: WorkerListener,
+        apiSurfaceJson: String,
+        apiDispatcher: ((String) -> ByteArray?)?,
     ): WorkerEngineHandle {
         check(isAvailable) { failureReason ?: "libcem_worker is unavailable" }
-        return NativeWorkerHandle(script, listener)
+        return NativeWorkerHandle(script, listener, apiSurfaceJson, apiDispatcher)
     }
 
     // Instance methods on this object; JNI names must stay in sync with
@@ -65,6 +74,7 @@ internal object NativeWorkerEngine : WorkerEngine {
         source: ByteArray,
         sourceName: ByteArray,
         isModule: Boolean,
+        apiSurface: ByteArray,
         callback: NativeWorkerCallback,
     ): Long
 
@@ -87,6 +97,8 @@ internal object NativeWorkerEngine : WorkerEngine {
     private class NativeWorkerHandle(
         script: WorkerScript,
         private val listener: WorkerListener,
+        private val apiSurfaceJson: String,
+        private val apiDispatcher: ((String) -> ByteArray?)?,
     ) : WorkerEngineHandle, NativeWorkerCallback {
         private val moduleResolver = script.moduleResolver
         private val lock = Any()
@@ -100,6 +112,7 @@ internal object NativeWorkerEngine : WorkerEngine {
                     script.bytes,
                     script.name.toByteArray(StandardCharsets.US_ASCII),
                     script.isModule,
+                    apiSurfaceJson.toByteArray(StandardCharsets.UTF_8),
                     this,
                 )
             } catch (_: Throwable) {
@@ -199,6 +212,16 @@ internal object NativeWorkerEngine : WorkerEngine {
                 val source = moduleResolver?.resolve(canonicalPath) ?: return null
                 if (source.size > WorkerScript.MAX_SOURCE_BYTES) return null
                 source.copyOf()
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        override fun dispatchApi(request: String): ByteArray? {
+            if (isReleased()) return null
+            val dispatcher = apiDispatcher ?: return null
+            return try {
+                dispatcher(request)?.takeIf { it.size <= WorkerApiLimits.MAX_REPLY_BYTES }?.copyOf()
             } catch (_: Exception) {
                 null
             }

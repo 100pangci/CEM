@@ -235,10 +235,14 @@ class InstallManifestParserTest {
         assertNotNull(manifest.declaredContentScripts[2].executable)
         assertNull(feature(manifest, "$.content_scripts[2].match_about_blank"))
 
-        assertEquals(setOf("storage", "userScripts"), manifest.executablePermissions)
-        assertEquals(setOf("storage", "userScripts"), manifest.runtimeManifest.permissions)
+        // DNR is grantable for local rule management, not Chrome request interception.
+        val localGrants = setOf("storage", "declarativeNetRequest", "userScripts")
+        assertEquals(localGrants, manifest.executablePermissions)
+        assertEquals(localGrants, manifest.runtimeManifest.permissions)
 
-        assertHas(manifest, "$.permissions[0]", ManifestSupport.UNSUPPORTED)
+        assertHas(manifest, "$.permissions[0]", ManifestSupport.UNSUPPORTED) // tabs
+        assertNull(feature(manifest, "$.permissions[7]")) // declarativeNetRequest
+        assertHas(manifest, "$.permissions[8]", ManifestSupport.UNSUPPORTED) // declarativeNetRequestFeedback
         assertHas(manifest, "$.host_permissions[0]", ManifestSupport.UNSUPPORTED)
         assertHas(manifest, "$.background", ManifestSupport.UNSUPPORTED)
         assertHas(manifest, "$.action", ManifestSupport.UNSUPPORTED)

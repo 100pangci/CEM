@@ -6,6 +6,8 @@ import dev.cem.contract.FrameKey
 import dev.cem.contract.ProfileKey
 import dev.cem.contract.TransportSessionId
 import dev.cem.contract.World
+import dev.cem.network.dnr.DnrExtensionService
+import dev.cem.network.dnr.DnrPersistence
 import dev.cem.runtime.api.JavaScriptApiSurface
 import dev.cem.runtime.api.RuntimeApiModule
 import dev.cem.runtime.api.generated.GeneratedApiCatalog
@@ -50,7 +52,10 @@ class CompatibilityReportTest {
             UserScriptsPersistence(Files.createDirectories(temporary.newFolder("user-scripts").toPath())),
             access = { null },
         )
-        val apis = RuntimeApiModule(StorageService(storage), userScripts = userScripts)
+        // Enumerate the production DNR routes, not browser interception. The fixture below
+        // only reports methods it actually calls successfully from its content-script context.
+        val dnr = DnrExtensionService(DnrPersistence(temporary.newFolder("dnr").toPath()), access = { null })
+        val apis = RuntimeApiModule(StorageService(storage), userScripts = userScripts, dnr = dnr)
         val (methods, fixtureVerified) = ExtensionRuntime(
             InstallationStore(temporary.newFolder("installations").toPath()),
             storage,

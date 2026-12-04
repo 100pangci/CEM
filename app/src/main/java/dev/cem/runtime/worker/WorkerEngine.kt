@@ -102,6 +102,28 @@ internal interface WorkerEngineHandle {
     fun terminate()
 }
 
+/** Restricted owner-process API bridge for one authenticated worker launch. */
+internal interface WorkerApiBridge {
+    /** JSON surface containing only methods currently registered and granted to this worker. */
+    fun describe(request: WorkerLaunch): String
+
+    /** Dispatches a bounded API request through the authoritative ExtensionRuntime. */
+    fun dispatch(request: WorkerLaunch, rawRequest: String): String
+}
+
+/** Optional capability implemented by backends that can cross the isolated-process boundary. */
+internal interface WorkerApiBackend {
+    fun bindApiBridge(bridge: WorkerApiBridge?)
+}
+
+internal object WorkerApiLimits {
+    const val MAX_REQUEST_BYTES = 65_536
+    const val MAX_REPLY_BYTES = 262_144
+    const val MAX_SURFACE_CHARS = 16_384
+    const val MAX_EVENT_PAYLOAD_CHARS = 65_536
+    const val RESPONSE_TIMEOUT_MILLIS = 6_000L
+}
+
 /**
  * Production factory. Returns `null` when `libcem_worker.so` is unavailable so
  * platforms can report an explicit "no JS worker capability" state instead of

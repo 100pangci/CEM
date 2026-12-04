@@ -67,6 +67,8 @@ class ExtensionPageManagerTest {
             loaded.headers["Content-Security-Policy"],
         )
         assertEquals("nosniff", loaded.headers["X-Content-Type-Options"])
+        assertEquals("same-origin", loaded.headers["Cross-Origin-Opener-Policy"])
+        assertEquals("same-origin", loaded.headers["Cross-Origin-Resource-Policy"])
 
         val asset = manager.load(
             handle,
@@ -74,6 +76,29 @@ class ExtensionPageManagerTest {
         ) as ExtensionPageLoadResult.Loaded
         assertEquals("text/javascript", asset.mime)
         assertEquals(PAGE_POPUP_JS, String(asset.bytes, Charsets.UTF_8))
+    }
+
+    @Test
+    fun productionStaticPolicyOpensInstalledPagesWithoutScriptExecution() {
+        val extension = fixture.install()
+        val manager = fixture.manager(policy = ExtensionPageHostPolicy.productionStaticPages)
+        val (launch, handle) = openAndClaim(manager, extension.id)
+
+        assertTrue(manager.diagnostics().pageHostEnabled)
+        assertFalse(launch.info.javaScriptEnabled)
+        assertEquals(
+            ExtensionPageSecurityPolicy.STATIC_CONTENT_SECURITY_POLICY,
+            (manager.load(handle, launch.startUrl) as ExtensionPageLoadResult.Loaded)
+                .headers["Content-Security-Policy"],
+        )
+        assertTrue(manager.navigationAllowed(handle, launch.startUrl).allowed)
+        val foreign = "b".repeat(32)
+        val rejected = manager.load(
+            handle,
+            ExtensionPageUrl.startUrl(foreign, "popup.html"),
+        ) as ExtensionPageLoadResult.Rejected
+        assertEquals(ExtensionPageFailureReason.NAVIGATION_BLOCKED, rejected.reason)
+        assertFalse(manager.navigationAllowed(handle, ExtensionPageUrl.startUrl(foreign, "popup.html")).allowed)
     }
 
     @Test
@@ -284,8 +309,9 @@ class ExtensionPageManagerTest {
     @Test
     fun forcedRevocationNotifiesObserverAndDropsSession() {
         val extension = fixture.install()
-        val manager = fixture.manager()
+        val manager = fixture.manager(policy = ExtensionPageHostPolicy.productionStaticPages)
         val (launch, handle) = openAndClaim(manager, extension.id)
+        assertFalse(launch.info.javaScriptEnabled)
         val reasons = mutableListOf<ExtensionPageFailureReason>()
         assertTrue(manager.observe(handle) { reasons += it })
 

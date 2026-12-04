@@ -8,7 +8,7 @@ package dev.cem.runtime.pages
  * adds no JavaScript interface, WebMessage listener or downloadable file path.
  */
 internal data class ExtensionPageWebViewSettings(
-    val javaScriptEnabled: Boolean = true,
+    val javaScriptEnabled: Boolean = false,
     val domStorageEnabled: Boolean = false,
     val databaseEnabled: Boolean = false,
     val allowFileAccess: Boolean = false,
@@ -51,14 +51,14 @@ internal data class ExtensionPageWebViewSettings(
 
 internal object ExtensionPageSecurityPolicy {
     /**
-     * Fixed baseline. A manifest `content_security_policy.extension_pages` is
-     * intentionally not merged here: manifest CSP is an extension-supplied
-     * policy, and this first slice fails closed with one host-owned policy.
+     * Host-owned policy. The production static mode disables scripts; a script
+     * policy is available only to explicitly scoped fixtures/experiments.
+     * Manifest `extension_pages` CSP is never used to weaken this baseline.
      */
-    const val CONTENT_SECURITY_POLICY =
-        "default-src 'none'; " +
-            "script-src 'self'; " +
-            "style-src 'self' 'unsafe-inline'; " +
+    private const val CSP_PREFIX =
+        "default-src 'none'; "
+    private const val CSP_SUFFIX =
+        "style-src 'self' 'unsafe-inline'; " +
             "img-src 'self' data:; " +
             "font-src 'self'; " +
             "media-src 'self'; " +
@@ -72,10 +72,16 @@ internal object ExtensionPageSecurityPolicy {
             "base-uri 'none'; " +
             "frame-ancestors 'none'"
 
+    const val CONTENT_SECURITY_POLICY = CSP_PREFIX + "script-src 'self'; " + CSP_SUFFIX
+    const val STATIC_CONTENT_SECURITY_POLICY = CSP_PREFIX + "script-src 'none'; " + CSP_SUFFIX
+
     val webViewSettings = ExtensionPageWebViewSettings()
 
-    fun responseHeaders(): Map<String, String> = linkedMapOf(
-        "Content-Security-Policy" to CONTENT_SECURITY_POLICY,
+    fun settingsForPage(javaScriptEnabled: Boolean): ExtensionPageWebViewSettings =
+        webViewSettings.copy(javaScriptEnabled = javaScriptEnabled)
+
+    fun responseHeaders(javaScriptEnabled: Boolean = false): Map<String, String> = linkedMapOf(
+        "Content-Security-Policy" to if (javaScriptEnabled) CONTENT_SECURITY_POLICY else STATIC_CONTENT_SECURITY_POLICY,
         "X-Content-Type-Options" to "nosniff",
         "Referrer-Policy" to "no-referrer",
         "Cache-Control" to "no-store",

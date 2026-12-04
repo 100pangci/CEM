@@ -1,8 +1,10 @@
 // Isolated JavaScript worker engine core.
 //
 // The engine embeds QuickJS-NG in one dedicated native thread per worker. It
-// has no JNI dependency, no Android API access, no filesystem or network
-// access, and no host object bindings. Script bytes are supplied by the caller.
+// has no JNI dependency, no Android API access, no arbitrary filesystem or
+// network access. Script bytes are supplied by the caller. A host may install a
+// bounded API surface backed by an injected dispatcher; the engine does not
+// choose the methods or authority itself.
 //
 // Callback contract:
 // - All callbacks run on the engine thread, except OnExited which may also run
@@ -79,6 +81,16 @@ class ModuleResolver {
                              std::string* source) = 0;
 };
 
+class ApiDispatcher {
+ public:
+  virtual ~ApiDispatcher() = default;
+
+  // Dispatches one JSON request from the supplied API surface. Implementations
+  // must bound their wait and return a JSON reply no larger than 256 KiB.
+  virtual bool DispatchApi(const std::string& request,
+                           std::string* reply) = 0;
+};
+
 class Engine {
  public:
   virtual ~Engine() = default;
@@ -101,7 +113,9 @@ class Engine {
 // sink. Source must be strict UTF-8 and within |limits.max_source_bytes|. When
 // |is_module| is true, the source name must be a canonical package-relative path
 // and |module_resolver| must resolve only resources from the same committed
-// package snapshot.
+// package snapshot. When |api_dispatcher| is non-null and |api_surface| is a
+// bounded JSON description, the prelude exposes only that asynchronous API
+// surface and routes requests through the dispatcher.
 std::shared_ptr<Engine> CreateEngine(
     std::string source,
     std::string source_name,
@@ -109,7 +123,9 @@ std::shared_ptr<Engine> CreateEngine(
     const Limits& limits,
     std::string* error,
     bool is_module = false,
-    std::shared_ptr<ModuleResolver> module_resolver = nullptr);
+    std::shared_ptr<ModuleResolver> module_resolver = nullptr,
+    std::shared_ptr<ApiDispatcher> api_dispatcher = nullptr,
+    std::string api_surface = {});
 
 }  // namespace cem::worker
 

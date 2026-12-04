@@ -13,6 +13,9 @@ import dev.cem.contract.CapabilityRegistry
 import dev.cem.contract.CapabilityRequirement
 import dev.cem.contract.HostCapability
 import dev.cem.contract.ProfileKey
+import dev.cem.network.dnr.DnrExtensionService
+import dev.cem.network.dnr.DnrPersistence
+import dev.cem.network.dnr.dnrAuthority
 import dev.cem.runtime.ExtensionRuntime
 import dev.cem.runtime.api.RuntimeApiModule
 import dev.cem.runtime.manifest.RunAt
@@ -144,6 +147,18 @@ internal class ManagerRepository private constructor(private val app: Context) {
     private val operations = Mutex()
     private val importSlot = Mutex()
     private val store by lazy { InstallationStore(Files.createDirectories(File(app.noBackupFilesDir, "extensions-v1").toPath()), limits) }
+    private val dnrService by lazy {
+        DnrExtensionService(
+            persistence = DnrPersistence(Files.createDirectories(File(app.noBackupFilesDir, "dnr-v1").toPath())),
+            access = { extensionId ->
+                try {
+                    store.get(extensionId).dnrAuthority()
+                } catch (_: Exception) {
+                    null
+                }
+            },
+        )
+    }
     private val storage by lazy { LocalStorage(Files.createDirectories(File(app.noBackupFilesDir, "local-storage-v1").toPath())) }
     private val userScripts by lazy {
         UserScriptsRegistry(
@@ -178,6 +193,7 @@ internal class ManagerRepository private constructor(private val app: Context) {
             apis = RuntimeApiModule(
                 storage = StorageService(storage),
                 userScripts = userScripts,
+                dnr = dnrService,
             ),
         )
     }
@@ -199,8 +215,8 @@ internal class ManagerRepository private constructor(private val app: Context) {
     val error = mutableError.asStateFlow()
     @Volatile private var loaded = false
     private var pending: Pending? = null
-    /** Explicit process policy: extension pages remain disabled until isolation evidence is approved. */
-    private val pagePolicy = ExtensionPageHostPolicy.disabled
+    /** Production entry opens installed popup/options documents in a script-disabled static host. */
+    private val pagePolicy = ExtensionPageHostPolicy.productionStaticPages
     private val pages by lazy {
         extensionPageManager(
             { id -> try { store.get(id) } catch (_: Exception) { null } },

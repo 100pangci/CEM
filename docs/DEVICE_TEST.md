@@ -60,7 +60,7 @@ node tests/android-cdp-lab.mjs "$SERIAL"
 node tests/android-cdp-lab.mjs "$SERIAL" --multi-world
 ```
 
-仅在可信独占开发机运行；即使绑定 loopback，临时浏览器级端点在转发期间也不是按应用授权。测试必须创建一次性 OTR context，结束后核查 `adb forward --list` 与 `adb reverse --list`。不要把创建后接管再导航，等同于网页直接打开的第一次导航。证据见 [Java](evidence/phase05-android-java-arm64.json)、[Android CDP 单 World](evidence/phase05-android-cdp.md) 与 [Phase 1.5 多 World](evidence/phase15-execution.md)。
+仅在可信独占开发机运行；即使绑定 loopback，临时浏览器级端点在转发期间也不是按应用授权。测试必须创建一次性 OTR context，结束后核查 `adb forward --list` 与 `adb reverse --list`。若导航时 USB 断开，脚本已请求 context 在连接断开时自动销毁，但设备端清理仍需重连后复核；仅清除错误日志对应的本轮残留端口，不执行 `--remove-all`。不要把创建后接管再导航，等同于网页直接打开的第一次导航。证据见 [Java](evidence/phase05-android-java-arm64.json)、[Android CDP 单 World](evidence/phase05-android-cdp.md) 与 [Phase 1.5 多 World](evidence/phase15-execution.md)。
 
 ## Phase 0：原始前置条件
 
@@ -121,7 +121,7 @@ python -I tools/apk_audit.py --build-tools "$sdk_tools" \
   '<采集目录>/com.google.android.trichromelibrary/*.apk'
 ```
 
-第二个模式仅在已采集对应库时加入，替换成实际目录。工具按每份 APK 分开校验签名、汇报 DEX 类/方法定义与仅字符串线索、枚举 native 条目并解析 ARM64 ELF；`--trusted-fingerprint` 只接受独立可信的已知指纹，未提供时不会自动认证 Play 来源。审计 JSON 可能含本机路径，分享前清洗。对照证据时以指定包、版本、ABI、`uses-static-library`、实际库证书和设备期望 split 集为准。
+第二个模式仅在已采集对应库时加入，替换成实际目录。工具按每份 APK 分开校验签名、汇报 DEX 类/方法定义与仅字符串线索、枚举 native 条目并解析 ARM64 ELF（GNU Build ID、未压缩内容 SHA-256、动态导出统计）；`--trusted-fingerprint` 只接受独立可信的已知指纹，未提供时不会自动认证 Play 来源。审计 JSON 可能含本机路径，分享前清洗。对照证据时以指定包、版本、ABI、`uses-static-library`、实际库证书和设备期望 split 集为准。动态导出证据不是生产能力授权；参见 [Phase 4.1 Native 证据](evidence/phase41-native-host.md)。
 
 ## 探针安装与回归
 
