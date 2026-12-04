@@ -6,7 +6,7 @@
 
 | 能力 | 当前边界 |
 |---|---|
-| Play Chrome ARM64 Native 适配 | `.107` 的 base + 5 splits 已验签，核对 ELF/DEX 与设备上报的 Chromium revision。USB OTR 双 World 真机复跑通过；Native 扩展管理入口的源码门槛和 OTR 导航已核对，未找到受支持的手机安装入口。尚无稳定 Profile/普通标签的执行身份或经验证的 Native 请求 ABI。详情见 [Native 宿主证据](evidence/phase41-native-host.md)。 |
+| Play Chrome ARM64 Native 适配 | `.107` 的 base + 5 splits 已验签，核对 ELF/DEX 与设备上报的 Chromium revision。USB OTR 双 World 真机复跑通过；Native 扩展管理入口在 OTR 与默认模型新建测试标签均返回 `ERR_INVALID_URL`，APK 资源对照未见扩展页标记，未找到受支持的手机安装入口。尚无稳定 Profile/普通标签的执行身份或经验证的 Native 请求 ABI。详情见 [Native 宿主证据](evidence/phase41-native-host.md)。 |
 | 隔离 Worker API | Android 17 / ARM64 `.smoke` 通过。Debug opt-in `isolatedProcess` 从安装快照启动，经统一 Runtime 调用 `storage.local`、`storage.session`、`runtime.getPlatformInfo`。`browser` 是有限别名，不含完整消息/Port、Worker Web API 或 Chrome 普通标签接线。 |
 | DNR 规则管理 | 9 个静态、动态和 Session 规则管理 handler，要求可信扩展上下文和当前安装授权。原版 Chrome 的 OTR 回环 CDP Fetch 实验通过，但没有接入 CEM DNR 或普通标签请求。 |
 | Popup / Options | Android 17 / ARM64 `.smoke` 通过静态 Popup 与隔离脚本夹具。生产 CEM 自有 WebView 使用逐扩展 synthetic HTTPS Origin，确认后仅可静态预览；关闭 JavaScript、网络和特权 RPC。 |

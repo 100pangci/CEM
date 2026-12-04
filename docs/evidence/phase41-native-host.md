@@ -40,6 +40,12 @@ ARM64 ELF 均来自 base。主库 `libchrome.so` 为 AArch64 / `ET_DYN`，207,22
 - Android 的普通 `VIEW/BROWSABLE` 解析能解析 Chrome Web Store HTTPS，不能解析 `chrome://extensions/`；`chrome://chrome-urls/` 同样不能从外部解析，故此结果仅排除把普通隐式 Intent 当作接入点，不是对浏览器内部 WebUI 的判定。
 - [Chrome Web Store 帮助](https://support.google.com/chrome_webstore/answer/1698338?hl=en)说明移动设备即使请求桌面版网站也不能安装扩展；[Chrome 帮助](https://support.google.com/chrome/answer/2664769?hl=en)的手机“添加到桌面”指向同账号电脑上的 Chrome，不是在手机上安装。[Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)公开的注册是注册桌面本机宿主，调用方仍须是已装且获权的扩展；[企业扩展设置帮助](https://support.google.com/chrome/a/answer/7532015?hl=en)的该步骤适用 Windows，并不是这台手机的安装接口。
 
+### USB 授权恢复后的默认标签模型复测
+
+重新确认设备为 `device`、已解锁且还是 Play 安装的 `.107`。只通过 `Target.createTarget` 从 `about:blank` 新建一个标签，不传 `browserContextId`，未创建 OTR context、未接管已有标签。[Android Handler](https://chromium.googlesource.com/chromium/src/+/03768130ff041b65ae5b9ec12e4f1902756ffb44/chrome/browser/devtools/protocol/target_handler_android.cc#89)在这条路径使用第一个 TabModel 的 Profile；常规 [TabModelSelector 初始化](https://chromium.googlesource.com/chromium/src/+/03768130ff041b65ae5b9ec12e4f1902756ffb44/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabModelSelectorImpl.java#168)先用 original Profile 创建普通模型，再构造无痕模型。此观察不签发可用于生产授权的 Profile 身份，也不假设任意 Android 窗口/多 Profile 都有相同模型顺序。
+
+同一新建 Target 上，浏览器确认 `chrome://chrome-urls/` 的新 loader 已提交；随后 `chrome://extensions/` 返回 **`net::ERR_INVALID_URL`**。目标关闭命令成功，仅移除本轮 forward，复查主机 forward 与设备 reverse 均为 0。实验没有读取已存在的普通标签、扩展列表或页面内容，也未改设置、请求外网或尝试安装。无可用管理页，因此**未发生扩展安装或 API 调用**。这条实测独立于前面的 OTR 结果，原始脱敏 JSON 留于本地忽略目录。
+
 ### WebUI 资源包对照
 
 按 [GRIT DataPack v5 格式](https://chromium.googlesource.com/chromium/src/+/03768130ff041b65ae5b9ec12e4f1902756ffb44/tools/grit/grit/format/data_pack.py)和 [ResourceBundle 压缩标记](https://chromium.googlesource.com/chromium/src/+/03768130ff041b65ae5b9ec12e4f1902756ffb44/ui/base/resource/resource_bundle.h)，用 `node tools/chrome-webui-pak.mjs <已提取的资源包>` 解码签名 APK 中的 raw/GZIP/Brotli 资源，再扫描三个固定的前端标记。工具对长度、偏移、alias 指向与解压体积有界校验；解码失败不输出阴性报告。桌面只读对照来自本机原版 Windows Chrome，不启动浏览器、不读取任何 Profile。
