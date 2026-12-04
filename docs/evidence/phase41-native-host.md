@@ -66,6 +66,22 @@ ARM64 ELF 均来自 base。主库 `libchrome.so` 为 AArch64 / `ET_DYN`，207,22
 
 综合源码、安装包、设备与官方产品说明，本次没有找到让该普通手机版 Play Chrome 安全加载扩展的已验证入口。不会把 Java 路由、策略模板或 CDP 夹具当作接入成功；除非同一手机的官方构建确实提供原生入口或用户选择另一宿主，否则不开放生产执行。
 
+### 桌面原生扩展运行对照（2026-12-05）
+
+在 Windows 原版 Chrome `158.0.8127.108` 上，用 Node 运行 [桌面对照脚本](../../tests/desktop-native-extension.mjs)（`node tests/desktop-native-extension.mjs "<桌面 Chrome 可执行文件>"`）。脚本只启动一次性 Profile，通过进程私有 CDP pipe 调用 Chrome 自身的 `Extensions.loadUnpacked`。页面来自回环服务器，JS 由 MV3 manifest 调度；没有手工注入、CEM API 模拟、调试 TCP 监听或 Android 连接。
+
+未安装对照页无扩展结果。加载[最小 Storage 夹具](../../tests/fixtures/native-storage/manifest.json)后，两个新文档分别用原生 `chrome.storage.local` 的 Promise 写入、回调读回 `1`、`2`；网页标记的 `chrome.runtime.id` 与装载返回值一致。该次实际运行返回 `result: "pass"`、`nativeExtensionInstalled: true`、`nativeStorageAndCallbackWorked: true`、`usedCemRuntime: false`、`testedAndroid: false`。
+
+较早的 CEM 兼容性夹具虽取得装载 ID，但第二轮未产出结果，未定位失败点。最小对照的通过不覆盖原夹具的 `getManifest`、`storage.onChanged` 或消息断言，也不覆盖手机 Play Chrome 或任何原样商店扩展。
+
+### 手机浏览器 socket 的装载命令复测（2026-12-05）
+
+在 Android 17 / API 37、Play Chrome `158.0.8127.107` 运行 `node tests/android-cdp-lab.mjs "$SERIAL" --extension-entry`。`/json/version` 与 `Browser.getVersion` 一致，浏览器 socket 可达，不存在的命令对照返回 `-32601`。不提供必填安装路径的 `Extensions.loadUnpacked` 同样返回 **`-32601` / `method-not-found`**，未到达路径参数校验。
+
+同日用同版探针配对复跑：桌面 `.108` 的无路径请求返回 **`-32602` / `parameter-validation-reached`**，随后使用真实夹具路径成功装载并读回 `[1, 2]`；手机 `.107` 仍返回 **`-32601`**。这确认该手机的浏览器级 USB CDP 会话没有暴露桌面对照跑通的装载入口。没有枚举或附加页面、读取扩展列表、发送安装路径或修改手机 Chrome 设置。`nativeExtensionInstallationVerified: false`；该结果不证明所有 Android Chrome 构建或其他受支持入口都不存在。Node 语法检查及 12 项协议、资源与 API 回归通过。
+
+12 月 2 日的 [Google Android Chrome 发布公告](https://chromereleases.googleblog.com/2026/12/chrome-for-android-update_02017500733.html)列出分批发布的 `159.0.8154.58`，未宣告手机扩展支持。设备只读包查询仍为 `812710704`（`.107`）；未更新或测试 `.58`。Google 的[商店兼容性说明](https://support.google.com/chrome_webstore/answer/1698338?hl=en)不承诺手机版安装，手机端的[添加到桌面](https://support.google.com/chrome_webstore/answer/2664769?hl=en)指向电脑 Chrome。
+
 ## 设备运行与技术路线决策
 
 官方 USB DevTools `--browser-entry` 通过（CDP 1.3），未枚举或接管用户标签。首次 `--multi-world` 在 `Page.navigate` 时超时，USB 同时断连。重连并授权后，`adb forward --list` 与 `adb reverse --list` 均无残留；再跑 `--multi-world` 完整通过，前后均只使用脚本新建的一次性 OTR context。两套命名隔离 World 都在页面首脚本前执行；MAIN 看不到隔离全局和绑定，重放未被接受；刷新和后续导航产生了新文档并拒绝旧上下文。源站收到 A 两次、B 一次，进程退出正常，复查转发列表为空。未枚举普通标签，也未把上述结果视为普通标签或第三方扩展的执行证明。未替换、重签或清除 Play Chrome，也未对正式 CEM 运行 instrumentation。

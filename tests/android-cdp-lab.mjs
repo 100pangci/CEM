@@ -13,7 +13,7 @@
 // * Consume Runtime events only from the fixture target's flattened session.
 // * Do not restart, force-stop, root, hook or change Chrome settings/data.
 //
-// Usage: node tests/android-cdp-lab.mjs <serial> [--multi-world | --browser-entry | --request-fixture | --extension-webui]
+// Usage: node tests/android-cdp-lab.mjs <serial> [--multi-world | --browser-entry | --request-fixture | --extension-webui | --extension-entry]
 //   --multi-world also validates two isolated worlds, a MAIN-world replay
 //   negative control and old-context invalidation across reload and navigation.
 //   --browser-entry checks the existing browser endpoint with /json/version and
@@ -22,17 +22,20 @@
 //   using CDP Fetch. It is transport evidence only; it does not run CEM DNR.
 //   --extension-webui visits only fixed browser-internal pages in a disposable
 //   context, without starting a server, reading extension lists or changing flags.
+//   --extension-entry tests CDP dispatch without the required installation path.
+//   It is browser-socket only; no target operations, installation or extension list.
 
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { createServer, get as httpGet } from 'node:http';
 import { once } from 'node:events';
+import { loadUnpackedMethod, probeExtensionEntry, unknownControlMethod } from './chrome-extension-entry.mjs';
 
 const args = process.argv.slice(2);
 const positional = args.filter(arg => !arg.startsWith('--'));
 const options = args.filter(arg => arg.startsWith('--'));
 const SERIAL = positional[0];
-const MODES = ['--multi-world', '--browser-entry', '--request-fixture', '--extension-webui'];
+const MODES = ['--multi-world', '--browser-entry', '--request-fixture', '--extension-webui', '--extension-entry'];
 if (positional.length !== 1 || !SERIAL || options.length > 1 ||
     options.some(arg => !MODES.includes(arg)) || !/^[\w.:[\]-]+$/.test(SERIAL)) {
   throw new Error(`Usage: node tests/android-cdp-lab.mjs <serial> [${MODES.join(' | ')}]`);
@@ -41,6 +44,8 @@ const MULTI_WORLD = options.includes('--multi-world');
 const BROWSER_ENTRY = options.includes('--browser-entry');
 const REQUEST_FIXTURE = options.includes('--request-fixture');
 const EXTENSION_WEBUI = options.includes('--extension-webui');
+const EXTENSION_ENTRY = options.includes('--extension-entry');
+const EMPTY_PARAMS = Object.freeze({});
 
 const BINDING = 'cemFixtureBinding';
 const BINDING_PREFIX = 'cem-check-only';
@@ -210,9 +215,13 @@ const pending = new Map();
 const contexts = new Map(); // executionContextId -> context description (fixture session only)
 const bindingEvents = [];
 
-function send(method, params = {}, sessionId) {
-  if (BROWSER_ENTRY && (method !== 'Browser.getVersion' || sessionId)) {
-    throw new Error('Browser-entry mode does not send target or session commands');
+function send(method, params = EMPTY_PARAMS, sessionId) {
+  if (BROWSER_ENTRY || EXTENSION_ENTRY) {
+    const allowed = method === 'Browser.getVersion' ||
+      (EXTENSION_ENTRY && (method === loadUnpackedMethod || method === unknownControlMethod));
+    if (!allowed || sessionId !== undefined || params !== EMPTY_PARAMS) {
+      throw new Error('Browser endpoint probes only allow fixed browser-socket commands without parameters');
+    }
   }
   const id = ++sequence;
   return withTimeout(new Promise((resolve, reject) => {
@@ -227,8 +236,11 @@ function onMessage(event) {
     const call = pending.get(message.id);
     if (!call) return;
     pending.delete(message.id);
-    if (message.error) call.reject(new Error(`${message.error.message}${message.error.data ? `: ${message.error.data}` : ''}`));
-    else call.resolve(message.result);
+    if (message.error) {
+      const detail = EXTENSION_ENTRY ? 'Browser endpoint rejected command'
+        : `${message.error.message}${message.error.data ? `: ${message.error.data}` : ''}`;
+      call.reject(Object.assign(new Error(detail), { cdpCode: message.error.code }));
+    } else call.resolve(message.result);
     return;
   }
   // Events from any other target must not mutate lab state.
@@ -380,6 +392,21 @@ async function runBrowserEntry() {
       : null,
     pageTargetsEnumeratedOrAttached: false,
     productionIdentityVerified: false,
+  }, null, 2));
+}
+
+async function runExtensionEntry() {
+  const { browserVersion } = await openBrowserEndpoint();
+  const extensionEntry = await probeExtensionEntry(send);
+  console.log(JSON.stringify({
+    mode: 'extension-entry',
+    device: { ...deviceProperties, chrome: browserVersion.product },
+    browserSocketReachable: true,
+    unknownMethodNegativeControl: true,
+    extensionEntry,
+    pageTargetsEnumeratedOrAttached: false,
+    installationPathSent: false,
+    nativeExtensionInstallationVerified: false,
   }, null, 2));
 }
 
@@ -704,6 +731,7 @@ try {
     sdk: adb('shell', 'getprop', 'ro.build.version.sdk').trim(),
   };
   if (BROWSER_ENTRY) await runBrowserEntry();
+  else if (EXTENSION_ENTRY) await runExtensionEntry();
   else if (REQUEST_FIXTURE) await runRequestFixture();
   else if (EXTENSION_WEBUI) await runExtensionWebUi();
   else await runFixture();

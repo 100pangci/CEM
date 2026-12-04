@@ -70,7 +70,9 @@ node tests/android-cdp-lab.mjs "$SERIAL" --extension-webui
 
 `--extension-webui` 先验证 `chrome://chrome-urls/` 可提交，再检查 `chrome://extensions/`。全程使用一次性 OTR context，不启动服务器或 reverse，不读取扩展清单，不尝试安装。退出码 0 表示探测完成，**须看 JSON 的 `extensions.status`**；`control.extensionRegistration` 仅表示已辨认的浏览器目录中是否列出、是否可点该项，目录未就绪或结构不同则为 `unobserved`。OTR 导航失败不能单独证明普通 Profile 中不存在扩展功能。
 
-仅在可信独占开发机运行；即使绑定 loopback，临时浏览器级端点在转发期间也不是按应用授权。测试必须创建一次性 OTR context，结束后核查 `adb forward --list` 与 `adb reverse --list`。若导航时 USB 断开，脚本已请求 context 在连接断开时自动销毁，但设备端清理仍需重连后复核；仅清除错误日志对应的本轮残留端口，不执行 `--remove-all`。不要把创建后接管再导航，等同于网页直接打开的第一次导航。证据见 [Java](evidence/phase05-android-java-arm64.json)、[Android CDP 单 World](evidence/phase05-android-cdp.md) 与 [Phase 1.5 多 World](evidence/phase15-execution.md)。
+要验证与桌面原生安装相同的 CDP 命令是否注册，运行 `node tests/android-cdp-lab.mjs "$SERIAL" --extension-entry`。仅连接现有浏览器 socket，先检查 `Browser.getVersion` 和不存在的命令，再发送**不带必填安装路径**的 `Extensions.loadUnpacked`。`method-not-found` 表示本次连接未暴露该命令；`parameter-validation-reached` 表示命令进入参数校验，但不代表具备安装权限或安装成功；其他协议错误为 `inconclusive`，断连或对照错误不算阴性。该模式不操作任何标签、不列举扩展、不安装、不改 Chrome 设置。
+
+仅在可信独占开发机运行；即使绑定 loopback，临时浏览器级端点在转发期间也不是按应用授权。页面夹具必须创建一次性 OTR context，浏览器入口探针不创建任何 context。结束后核查 `adb forward --list` 与 `adb reverse --list`。若导航时 USB 断开，脚本已请求 context 在连接断开时自动销毁，但设备端清理仍需重连后复核；仅清除错误日志对应的本轮残留端口，不执行 `--remove-all`。不要把创建后接管再导航，等同于网页直接打开的第一次导航。证据见 [Java](evidence/phase05-android-java-arm64.json)、[Android CDP 单 World](evidence/phase05-android-cdp.md) 与 [Phase 1.5 多 World](evidence/phase15-execution.md)。
 
 ## Phase 0：原始前置条件
 
