@@ -40,6 +40,17 @@ ARM64 ELF 均来自 base。主库 `libchrome.so` 为 AArch64 / `ET_DYN`，207,22
 - Android 的普通 `VIEW/BROWSABLE` 解析能解析 Chrome Web Store HTTPS，不能解析 `chrome://extensions/`；`chrome://chrome-urls/` 同样不能从外部解析，故此结果仅排除把普通隐式 Intent 当作接入点，不是对浏览器内部 WebUI 的判定。
 - [Chrome Web Store 帮助](https://support.google.com/chrome_webstore/answer/1698338?hl=en)说明移动设备即使请求桌面版网站也不能安装扩展；[Chrome 帮助](https://support.google.com/chrome/answer/2664769?hl=en)的手机“添加到桌面”指向同账号电脑上的 Chrome，不是在手机上安装。[Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)公开的注册是注册桌面本机宿主，调用方仍须是已装且获权的扩展；[企业扩展设置帮助](https://support.google.com/chrome/a/answer/7532015?hl=en)的该步骤适用 Windows，并不是这台手机的安装接口。
 
+### WebUI 资源包对照
+
+按 [GRIT DataPack v5 格式](https://chromium.googlesource.com/chromium/src/+/03768130ff041b65ae5b9ec12e4f1902756ffb44/tools/grit/grit/format/data_pack.py)和 [ResourceBundle 压缩标记](https://chromium.googlesource.com/chromium/src/+/03768130ff041b65ae5b9ec12e4f1902756ffb44/ui/base/resource/resource_bundle.h)，用 `node tools/chrome-webui-pak.mjs <已提取的资源包>` 解码签名 APK 中的 raw/GZIP/Brotli 资源，再扫描三个固定的前端标记。工具对长度、偏移、alias 指向与解压体积有界校验；解码失败不输出阴性报告。桌面只读对照来自本机原版 Windows Chrome，不启动浏览器、不读取任何 Profile。
+
+| 产物 | PAK 扫描 | URL 目录对照 `chrome-urls-app` | 扩展页 `extensions-manager` / `developerPrivate.getExtensionsInfo` |
+|---|---|---|---|
+| Play Chrome `.107` ARM64，6 个已验签 APK | 27/27；1,121 项压缩资源成功解码 | 主资源包 ID `41610`、`41612` | 两个标记均未见 |
+| Windows Chrome `158.0.8127.108` 的 `resources.pak` | 5,962 项资源；4,426 项压缩资源成功解码 | ID `41610`、`41612` | 前者 `19730`、`19731`；后者 `19731` |
+
+这是手机实际分发资源与支持扩展的桌面分发资源之间的静态差异，和 Java 菜单路由可以共存。它支持“当前 APK 未发现桌面式原生管理页”的判断，**不证明其他未枚举模块永远没有扩展核心，也不是手机普通 Profile 实际安装或执行证据**。本地四项解析回归通过。
+
 ### 编译期入口与公开支持范围
 
 - `.107` 对应源码的 [Chrome GN 配置](https://chromium.googlesource.com/chromium/src/+/03768130ff041b65ae5b9ec12e4f1902756ffb44/build/config/chrome_build.gni#35)默认 `is_desktop_android = false`；[扩展开关](https://chromium.googlesource.com/chromium/src/+/03768130ff041b65ae5b9ec12e4f1902756ffb44/extensions/buildflags/buildflags.gni#48)在 Android 默认禁用 `enable_extensions`，只有 Desktop Android 配置默认补上 `enable_desktop_android_extensions`，进而启用 `enable_extensions_core`。这是 GN 编译条件，不是网页“桌面版网站”或外接显示器窗口布局设置。Google [明确宣传 Googlebook 的 Chrome 支持扩展](https://blog.google/products-and-platforms/devices/googlebook/pre-order-googlebook/)，而 [Android Chrome 的桌面布局说明](https://support.google.com/chrome/answer/13514529?hl=en)没有将该能力承诺给手机。

@@ -99,11 +99,11 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
-      - name: Validate CDP fixtures and test JavaScript API bindings
+      - name: Validate CDP fixtures, JavaScript API bindings and WebUI pack audit
         run: |
           node --check tests/desktop-cdp.mjs
           node --check tests/android-cdp-lab.mjs
-          node --test tests/content-api-test.mjs
+          node --test tests/content-api-test.mjs tests/chrome-webui-pak.test.mjs
       - name: Validate Android fixture runner syntax
         run: python3 -I -m py_compile tests/android-host-lab.py tests/android-lifecycle-lab.py tests/android-manager-smoke.py tests/android-adaptive-menu-smoke.py
       - name: Verify the DNR acceptance origin with loopback HTTP

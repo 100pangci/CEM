@@ -133,6 +133,8 @@ python -I tools/apk_audit.py --build-tools "$sdk_tools" \
 
 第二个模式仅在已采集对应库时加入，替换成实际目录。工具按每份 APK 分开校验签名、汇报 DEX 类/方法定义与仅字符串线索、枚举 native 条目并解析 ARM64 ELF（GNU Build ID、未压缩内容 SHA-256、动态导出统计）；`--trusted-fingerprint` 只接受独立可信的已知指纹，未提供时不会自动认证 Play 来源。审计 JSON 可能含本机路径，分享前清洗。对照证据时以指定包、版本、ABI、`uses-static-library`、实际库证书和设备期望 split 集为准。动态导出证据不是生产能力授权；参见 [Phase 4.1 Native 证据](evidence/phase41-native-host.md)。
 
+在已验签、版本一致的 APK 集合上，可从 `assets/` 单独读取 `.pak` 或带构建后缀的 `.pak+…+` 文件，将每个成员保存为新目录中的独立文件，再运行 `node tools/chrome-webui-pak.mjs <已提取的资源包>`。此 Node 24 工具只解析 GRIT v5；资源超限或包格式异常时应记录无法判断，不能报告无扩展页。先用 `chrome-urls-app` 核对目录对照，再看两项扩展页标记；若有条件，以同主版本桌面 Chrome 的 `resources.pak` 作独立正向对照。离线标记不授权 Chrome 运行能力。
+
 ## 探针安装与回归
 
 1. **基线**：先打开未经修改的 Chrome，浏览测试网页，确认正常加载、刷新、切换、关闭/重开标签以及正常设置；若需确认同步，用隔离测试账号并在启用前后一致操作。记录应用版本和可复现步骤。
