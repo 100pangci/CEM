@@ -128,6 +128,50 @@ class AttestedBrowserExecutionTest {
     }
 
     @Test
+    fun storageEventsReachLiveTabsButNotStaleDocumentsOrReplacedWorlds() = fixture { source, adapter, install ->
+        fun open(tab: Int): Triple<String, AttestedBrowserExecution.Realm, BrowserContextEvidence> {
+            val frame = source.frame(tab)
+            val sender = source.context(source.commit(frame), install)
+            val document = requireNotNull(adapter.open(frame))
+            val endpoint = adapter.endpoint(document)
+            return Triple(endpoint, requireNotNull(adapter.bind(document, endpoint)), sender)
+        }
+        val (writerEndpoint, writerRealm, writer) = open(1)
+        val liveEndpoint = open(2).first
+        val (_, navigatingRealm, navigating) = open(3)
+        val (_, replacedRealm, replaced) = open(4)
+        val initialWrite = requireNotNull(adapter.dispatch(writerRealm, writer, WRITE_FIRST))
+        assertEquals(4, initialWrite.events.size)
+
+        // The source has advanced, but neither host invalidation has been delivered yet.
+        source.commit(source.frame(3))
+        source.context(source.docs.getValue(source.frame(4)), install)
+        val write = requireNotNull(adapter.dispatch(writerRealm, writer, WRITE_SECOND))
+        assertEquals("{\"value\":null}", write.wire)
+        assertEquals(setOf(writerEndpoint, liveEndpoint), write.events.map { it.endpoint }.toSet())
+        assertEquals(listOf("storage.onChanged", "storage.onChanged"), write.events.map { it.name })
+        assertNull(adapter.dispatch(navigatingRealm, navigating, STORAGE))
+        assertNull(adapter.dispatch(replacedRealm, replaced, STORAGE))
+        assertEquals("{\"value\":{\"visits\":2}}", adapter.dispatch(writerRealm, writer, STORAGE)?.wire)
+    }
+
+    @Test
+    fun replyIsDroppedIfSenderWorldChangesDuringDispatch() = fixture { source, adapter, install ->
+        val frame = source.frame(1)
+        val proof = source.commit(frame)
+        val sender = source.context(proof, install)
+        val document = requireNotNull(adapter.open(frame))
+        val realm = requireNotNull(adapter.bind(document, adapter.endpoint(document)))
+        var reads = 0
+        source.beforeContextRead = {
+            if (++reads == 2) source.context(proof, install)
+        }
+        assertNull(adapter.dispatch(realm, sender, STORAGE))
+        assertEquals(2, reads)
+        assertNull(adapter.dispatch(realm, sender, STORAGE))
+    }
+
+    @Test
     fun rejectsOffRecordForeignOrUnstableProfileBindings() = fixture { source, adapter, install ->
         val offRecord = source.frame(1, profile = source.profile.copy(offTheRecord = true))
         source.commit(offRecord)
@@ -268,11 +312,18 @@ class AttestedBrowserExecutionTest {
         override fun activeDocument(frame: HostFrameKey) = docs[frame]
         override fun isAtPhase(document: BrowserDocumentEvidence, timing: RunAt) =
             docs[document.document.frame] == document && timing == RunAt.DOCUMENT_IDLE
-        override fun isolatedContext(frame: HostFrameKey, installation: InstallationRef) = contexts[frame]
+        var beforeContextRead: (() -> Unit)? = null
+
+        override fun isolatedContext(frame: HostFrameKey, installation: InstallationRef): BrowserContextEvidence? {
+            beforeContextRead?.invoke()
+            return contexts[frame]
+        }
     }
 
     private companion object {
         const val STORAGE = """{"method":"storage.local.get","args":[]}"""
+        const val WRITE_FIRST = """{"method":"storage.local.set","args":[{"visits":1}]}"""
+        const val WRITE_SECOND = """{"method":"storage.local.set","args":[{"visits":2}]}"""
         fun id(): UUID = UUID.randomUUID()
         fun fixtureZip(): ByteArray = ByteArrayOutputStream().also { bytes ->
             ZipOutputStream(bytes).use { zip ->

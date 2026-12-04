@@ -157,12 +157,23 @@ internal class AttestedBrowserExecution(
     @Synchronized
     fun dispatch(realm: Realm, sender: BrowserContextEvidence, request: String): ExecutionReply? {
         val binding = realms[realm]?.takeIf { it.evidence == sender } ?: return null
-        val state = current(binding.state.handle) ?: return null
-        if (observeContext(state, binding.evidence.installation) != binding.evidence) {
-            revoke(state)
-            return null
-        }
-        return bridge.dispatch(binding.endpoint, binding.context, request)
+        if (!verifyBinding(binding)) return null
+        val reply = bridge.dispatch(binding.endpoint, binding.context, request)
+        // Runtime events can target other tabs whose lifecycle callbacks have not arrived yet.
+        // Snapshot recipients before verification: a failed proof revokes the whole document.
+        val requested = reply.events.mapTo(hashSetOf()) { it.endpoint }
+        val recipients = realms.values.filter { it !== binding && it.endpoint in requested }.filter(::verifyBinding)
+        if (!verifyBinding(binding)) return null
+        val liveEndpoints = recipients.filter { handles[it.state.handle] === it.state }
+            .mapTo(hashSetOf(binding.endpoint)) { it.endpoint }
+        return reply.copy(events = reply.events.filter { it.endpoint in liveEndpoints })
+    }
+
+    private fun verifyBinding(binding: Binding): Boolean {
+        val state = current(binding.state.handle) ?: return false
+        if (observeContext(state, binding.evidence.installation) == binding.evidence) return true
+        revoke(state)
+        return false
     }
 
     /** The source must cease returning the invalidated document before publishing this event. */
