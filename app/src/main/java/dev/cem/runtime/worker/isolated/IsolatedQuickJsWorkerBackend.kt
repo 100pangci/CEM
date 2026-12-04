@@ -31,6 +31,7 @@ import java.util.UUID
 internal class IsolatedQuickJsWorkerBackend(
     context: Context,
     private val sources: WorkerSourceResolver,
+    private val timingDiagnostics: Boolean = false,
 ) : WorkerBackend, WorkerApiBackend {
     private class Session(
         val id: String,
@@ -240,6 +241,7 @@ internal class IsolatedQuickJsWorkerBackend(
                 putBoolean(IsolatedWorkerProtocol.KEY_INCOGNITO, session.request.profile.incognito)
                 putString(IsolatedWorkerProtocol.KEY_ENTRY_POINT, session.request.entryPoint)
                 putString(IsolatedWorkerProtocol.KEY_API_SURFACE, apiSurface)
+                putBoolean(IsolatedWorkerProtocol.KEY_TIMING_DIAGNOSTICS, timingDiagnostics)
             }
             val message = Message.obtain(null, IsolatedWorkerProtocol.START).apply {
                 this.data = data

@@ -19,9 +19,30 @@ Debug 的 `cemQuickJsWorker=true` 将已提交安装快照中的模块交给 `is
 
 - `isolatedProcessQuickJsModuleAndEvent=PASSED` 包含已提交快照的模块导入、`storage.local` 写入/回调读回、`runtime.getPlatformInfo` Promise、仅回调期间有效的 `runtime.lastError`、`storage.onChanged` 参数与监听器移除，并断言未开放 `fetch`。第一次烟测发现无监听器的合法通知返回 `EVENT_PERMANENT: no listener`；修正后，已声明且有效的 API 通知无监听器时正常完成，未知事件仍可报告无监听器。
 - `webViewFixturePopupOptionsHtmlCssAndJavaScript=PASSED` 包含显式脚本夹具的 Popup/Options 和使用生产静态策略的 Popup。后者核对原始标题、扩展专属 URL、关闭 JavaScript 及撤销后销毁 WebView。JNI CRX ID、本地签名导入/重读/篡改拒绝和本地化夹具也通过。
-- 这次新代码的运行验证仅覆盖模拟器和 CEM 自有夹具。没有在 ARM64 真机运行本轮 Worker RPC 或页面烟测，也没有在 Play Chrome 中运行第三方扩展。普通 Chrome 注入、DNR 请求延迟和大型 Worker 内存/启动性能没有可用结果。
+- USB 重连授权后，下面列出的同一对 APK 在 Android 17 / API 37 / ARM64 真机以同签名覆盖已存在的两个 `.smoke` 包，带 `verifyPages=true` 复跑得到同样的通过标记与 `INSTRUMENTATION_CODE: -1`。未卸载既有包，未安装或 instrumentation 正式 CEM。另打开当时已安装的正式 CEM，核对其界面可渲染、管理 Provider 拒绝 Shell UID；这不是新正式 APK 的覆盖升级验证。
+- Worker 与页面烟测使用 CEM 自有夹具；未在 Play Chrome 中运行第三方扩展。普通 Chrome 注入、DNR 请求延迟和大型 Worker 内存/启动性能没有可用结果。
 
-## 本地构建与测试
+## ARM64 后续交付
+
+Android 17 / API 37 ARM64 上以新构建覆盖同签名的两份 `.smoke` APK，直接运行 `verifyPages=true`，得到 `installationSmoke=PASSED` / `INSTRUMENTATION_CODE: -1`：
+
+- `isolatedProcessQuickJsModuleAndEvent=PASSED`：`browser` 是与 `chrome` 共用的有限 API 别名。`storage.session` 在两个真机夹具 Profile 分区隔离，在安装代次变化后清空，而同 Profile 的 `storage.local` 保留；没有获准 `storage` 的 Worker 看不到命名空间。跨 IPC 的事件、Promise、callback、`lastError` 及超限请求拒绝并且没有写入均覆盖。首轮新增用例发现同进程夹具错误地期待 `browser`，以及超限在 JNI 前拒绝但错误格式不一致；分别修正后通过。
+- `installationBackupRestoreAndAuthorityDowngrade=PASSED`：本地签名样本备份后恢复到空库，核对安装身份和 Manifest，重开后仍禁用、无授权、无已验签来源。损坏归档拒绝且库仍空，非空目标拒绝覆盖。SAF 管理界面已接入，但本次 instrumentation 验证的是 `.smoke` 独立库，不是正式设备的 SAF 操作或跨设备整机迁移。
+- `webViewFixturePopupOptionsHtmlCssAndJavaScript=PASSED`：页面按逐扩展的脚本实验 allowlist 隔离；生产仍静态，用户从管理 UI 每次打开前独立确认。没有证明 WebView 能约束所有脚本网络路径，因此没把扩展 JS 打开到生产。
+- 小型 Worker 夹具首轮实测：隔离进程内创建、模块初始化至 ready **21.2 ms**，首个 Messenger API 往返 **2.3 ms**，从 Runtime 投递至观测到 `RUNNING` **353 ms**，队列清空 **414 ms**。后两项带 20 ms 轮询分辨率，包含 Binder 启动/共享内存、调度及 IPC 等，既不是纯引擎开销，也不代表第三方 Worker 性能。大型扩展的内存峰值和 Chrome 生产注入、DNR 性能仍未测。
+
+常规 Debug APK 另在一次性 Android API 36 / x86_64 模拟器实际启动，管理页渲染、Shell Provider 调用被拒绝。进入 **诊断 → 扩展安装库备份** 后，空库正确禁用导出，点击恢复打开 Android 文件选择器；取消后未写入。恢复内容、损坏归档拒绝和非空目标保护由上述 ARM64 smoke 及 JVM 测试覆盖；未在真机模拟提交中途断电。
+
+后续构建的 `assembleDebug assembleDebugAndroidTest testDebugUnitTest lintDebug` 成功：617 项 JVM，612 通过、5 跳过、0 失败；Lint 0 错误、30 警告。4 项备份 JVM 回归通过，含 CEMSNAP1/schema 1 的迁移；原样 AdGuard 官方包发布证明、快照提交与重读复验通过，未执行。独立 Native Worker CTest 2/2 通过。常规 Debug 不向正式手机安装，4 份 APK 均用既有本地证书验签：
+
+| 最新 APK | SHA-256 |
+|---|---|
+| `app/build/outputs/apk/debug/app-debug.apk` | `788817f50806cd5bbcfe3ccd37940be499238c689419b9dba5ed1bff86d0cf71` |
+| `app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk` | `a7cd40f55ad00834671d67760984cedc474d5c0639dbe31a4c4e5dd02377150a` |
+| `app/build/outputs/apk/deviceSmoke/app-deviceSmoke.apk` | `83f997ef6d4f2f53dd4637a40c086aad24d91b94701b5b7c56dc70a00164c07f` |
+| `app/build/outputs/apk/androidTest/deviceSmoke/app-deviceSmoke-androidTest.apk` | `5b551427fd6245e59bd49af77af968ff0f264b0dde0c39b104b5153edb83cdc4` |
+
+## 首轮本地构建与测试
 
 - JDK 21、Android SDK/Build Tools 36：`assembleDebug assembleDebugAndroidTest testDebugUnitTest lintDebug` 成功。JVM 608 项，603 通过、5 跳过、0 失败；Lint 0 错误、30 警告。原样 AdGuard `5.6.2.9` 通过官方发布证明、安装快照提交和重读，共 261 项资源、153,764,035 字节；它没有被执行。
 - Dispatcher 生成矩阵：176 个 Schema 方法，53 个有 handler，59 个已注册的 wire handler，6 个既有平台夹具已验证。Android 浏览器宿主与 Chrome 的 wire handler 验证计数均为 0；隔离 Worker 属于 CEM 自有后端。

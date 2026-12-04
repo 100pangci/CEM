@@ -253,7 +253,7 @@ internal class ExtensionPageCapabilities internal constructor(items: List<Extens
                 ExtensionPageCapability(
                     JAVASCRIPT,
                     CapabilityStatus.EXPERIMENTAL,
-                    "script execution is disabled for production pages and available only under explicit fixture/experiment policies",
+                    "production pages keep JavaScript disabled because this WebView host does not enforce a separate process or a complete network sandbox",
                 ),
                 ExtensionPageCapability(
                     EXTENSION_ORIGIN,

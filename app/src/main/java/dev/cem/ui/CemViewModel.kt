@@ -37,6 +37,8 @@ import kotlinx.coroutines.withContext
  * formats results. Failures are surfaced with [managerErrorCode], never as
  * fabricated success.
  */
+internal const val INSTALLATION_BACKUP_ACTION = "installation-backup"
+
 internal class CemViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application
     private val repository = ManagerRepository.get(application)
@@ -298,6 +300,16 @@ internal class CemViewModel(application: Application) : AndroidViewModel(applica
             mutableAutoUpdates.value = StoreUpdateSchedule.enabled(app)
             null
         }
+    }
+
+    fun backupInstallations(uri: Uri) = launchAction(INSTALLATION_BACKUP_ACTION) {
+        repository.backupInstallations(uri)
+        app.getString(R.string.installation_backup_saved)
+    }
+
+    fun restoreInstallations(uri: Uri) = launchAction(INSTALLATION_BACKUP_ACTION) {
+        val restored = repository.restoreInstallations(uri)
+        app.resources.getQuantityString(R.plurals.installation_backup_restored, restored, restored)
     }
 
     fun exportDiagnostics(uri: Uri) {

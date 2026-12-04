@@ -44,6 +44,9 @@ internal fun DiagnosticsScreen(
     exporting: Boolean,
     exportFeedback: String?,
     onExport: () -> Unit,
+    backupAvailable: Boolean,
+    onBackup: () -> Unit,
+    onRestore: () -> Unit,
 ) {
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
@@ -120,6 +123,24 @@ internal fun DiagnosticsScreen(
                     BulletLine(stringResource(R.string.diagnostics_boundary_capabilities))
                     BulletLine(stringResource(R.string.diagnostics_boundary_timing))
                     BulletLine(stringResource(R.string.diagnostics_boundary_chrome))
+                }
+            }
+            item {
+                SectionCard(title = stringResource(R.string.installation_backup_title)) {
+                    Text(
+                        stringResource(R.string.installation_backup_warning),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Button(
+                        onClick = onBackup,
+                        enabled = backupAvailable && extensions.isNotEmpty(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(stringResource(R.string.installation_backup_export)) }
+                    Button(
+                        onClick = onRestore,
+                        enabled = backupAvailable && extensions.isEmpty(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(stringResource(R.string.installation_backup_import)) }
                 }
             }
             item {

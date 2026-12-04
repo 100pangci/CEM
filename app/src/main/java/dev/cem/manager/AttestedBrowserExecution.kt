@@ -57,6 +57,7 @@ internal class AttestedBrowserExecution(
     private val connection = source.connection
     private val session = fresh()
     private val verified = capabilities.negotiate(IDENTITY_REQUIREMENTS).allowed
+    private val nestedFramesVerified = capabilities.negotiate(listOf(NESTED_FRAME_REQUIREMENT)).allowed
     private val allowedTimings = RunAt.entries.filter { timing ->
         val capability = when (timing) {
             RunAt.DOCUMENT_START -> HostCapability.DOCUMENT_START
@@ -204,7 +205,10 @@ internal class AttestedBrowserExecution(
         val profile = frame.contents.tab.profile
         if (profile.browser != browser || profile.offTheRecord) return null
         val proof = try { source.activeDocument(frame) } catch (_: Exception) { null } ?: return null
-        return proof.takeIf { it.document.frame == frame && it.targetSession.connection == connection }
+        return proof.takeIf {
+            it.document.frame == frame && it.targetSession.connection == connection &&
+                (it.isMainFrame || nestedFramesVerified)
+        }
     }
 
     private fun observeContext(state: State, installation: InstallationRef): BrowserContextEvidence? {
@@ -231,8 +235,9 @@ internal class AttestedBrowserExecution(
         val IDENTITY_REQUIREMENTS = listOf(
             HostCapability.TAB_LIFECYCLE, HostCapability.TARGET_IDENTITY, HostCapability.PROFILE_IDENTITY,
             HostCapability.DOCUMENT_IDENTITY, HostCapability.FRAME_LIFECYCLE, HostCapability.ISOLATED_WORLD,
-            HostCapability.MULTIPLE_WORLDS, HostCapability.CONTENT_SCRIPT, HostCapability.RUNTIME_MESSAGING,
+            HostCapability.CONTENT_SCRIPT, HostCapability.RUNTIME_MESSAGING,
         ).map { CapabilityRequirement(it, "ordinary_tab.identity") }
+        val NESTED_FRAME_REQUIREMENT = CapabilityRequirement(HostCapability.FRAME_LIFECYCLE, "nested_frame.identity")
         private const val MAX_DOCUMENTS = 128
         private const val MAX_PROFILES = 32
         private fun fresh(): String = UUID.randomUUID().toString()

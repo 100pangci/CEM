@@ -6,10 +6,11 @@
 
 | 能力 | 当前边界 |
 |---|---|
-| Play Chrome ARM64 Native 适配 | `.107` 的 base + 5 splits 已验签，核对 DEX 与 ELF Build ID、内容 SHA-256、动态导出。未取得稳定 Profile/普通标签的执行身份，也没有经验证的 Native 请求 ABI。详情见 [Native 宿主证据](evidence/phase41-native-host.md)。 |
-| 隔离 Worker API | Android API 36 / x86_64 模拟器 `.smoke` 通过。Debug opt-in `isolatedProcess` 从安装快照启动，经统一 Runtime 调用 `chrome.storage.local` 及 `chrome.runtime.getPlatformInfo`。不含 `browser.*`、完整消息/Port 或 Chrome 普通标签接线。 |
-| DNR 规则管理 | Runtime 注册 9 个静态、动态和 Session 规则管理 handler，JVM 测试通过；要求可信扩展上下文和当前安装授权。没有原版 Chrome 请求来源及应用规则决定的后端，不能拦截普通标签的流量。 |
-| Popup / Options | Android API 36 / x86_64 模拟器通过生产静态 Popup 和脚本 Popup/Options 夹具。CEM 自有 WebView 按扩展划分 synthetic HTTPS Origin；生产关闭 JavaScript、网络和特权 RPC，仅提供静态预览。 |
+| Play Chrome ARM64 Native 适配 | `.107` 的 base + 5 splits 已验签，核对 ELF/DEX 与设备上报的 Chromium revision。USB OTR 双 World 真机复跑通过；尚无稳定 Profile/普通标签的执行身份或经验证的 Native 请求 ABI。详情见 [Native 宿主证据](evidence/phase41-native-host.md)。 |
+| 隔离 Worker API | Android 17 / ARM64 `.smoke` 通过。Debug opt-in `isolatedProcess` 从安装快照启动，经统一 Runtime 调用 `storage.local`、`storage.session`、`runtime.getPlatformInfo`。`browser` 是有限别名，不含完整消息/Port、Worker Web API 或 Chrome 普通标签接线。 |
+| DNR 规则管理 | 9 个静态、动态和 Session 规则管理 handler，要求可信扩展上下文和当前安装授权。原版 Chrome 的 OTR 回环 CDP Fetch 实验通过，但没有接入 CEM DNR 或普通标签请求。 |
+| Popup / Options | Android 17 / ARM64 `.smoke` 通过静态 Popup 与隔离脚本夹具。生产 CEM 自有 WebView 使用逐扩展 synthetic HTTPS Origin，确认后仅可静态预览；关闭 JavaScript、网络和特权 RPC。 |
+| 安装库备份 / 恢复 | CEM 诊断页通过系统文件选择器导出和恢复。只向空库恢复；保留安装身份与快照，清除启用、权限和不能重新验签的签名来源。不是 Chrome 数据、完整 Runtime 状态或无需重新授权的签名迁移。 |
 | 普通 Chrome MV3、第三方功能 | 普通标签执行和网络能力均未放行，独立于菜单能力。Dark Reader、Stylus、Tampermonkey、AdGuard、uBlock Origin Lite 与沉浸式翻译均未通过原版 Play Chrome 功能验收。 |
 
 隔离烟测、构建和覆盖范围见 [Phase 4.1 Runtime 证据](evidence/phase41-runtime.md)。

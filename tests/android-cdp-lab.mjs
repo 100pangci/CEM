@@ -13,25 +13,30 @@
 // * Consume Runtime events only from the fixture target's flattened session.
 // * Do not restart, force-stop, root, hook or change Chrome settings/data.
 //
-// Usage: node tests/android-cdp-lab.mjs <serial> [--multi-world | --browser-entry]
+// Usage: node tests/android-cdp-lab.mjs <serial> [--multi-world | --browser-entry | --request-fixture]
 //   --multi-world also validates two isolated worlds, a MAIN-world replay
 //   negative control and old-context invalidation across reload and navigation.
 //   --browser-entry checks the existing browser endpoint with /json/version and
 //   Browser.getVersion. It does not enumerate, attach to, create or navigate any page.
+//   --request-fixture verifies an exact loopback request in the disposable target
+//   using CDP Fetch. It is transport evidence only; it does not run CEM DNR.
 
 import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { createServer, get as httpGet } from 'node:http';
 import { once } from 'node:events';
 
 const args = process.argv.slice(2);
 const positional = args.filter(arg => !arg.startsWith('--'));
+const options = args.filter(arg => arg.startsWith('--'));
 const SERIAL = positional[0];
-const MULTI_WORLD = args.includes('--multi-world');
-const BROWSER_ENTRY = args.includes('--browser-entry');
-if (positional.length !== 1 || !SERIAL || (MULTI_WORLD && BROWSER_ENTRY) ||
-    args.some(arg => arg.startsWith('--') && !['--multi-world', '--browser-entry'].includes(arg)) ||
+const MULTI_WORLD = options.includes('--multi-world');
+const BROWSER_ENTRY = options.includes('--browser-entry');
+const REQUEST_FIXTURE = options.includes('--request-fixture');
+if (positional.length !== 1 || !SERIAL || options.length > 1 ||
+    options.some(arg => !['--multi-world', '--browser-entry', '--request-fixture'].includes(arg)) ||
     !/^[\w.:[\]-]+$/.test(SERIAL)) {
-  throw new Error('Usage: node tests/android-cdp-lab.mjs <serial> [--multi-world | --browser-entry]');
+  throw new Error('Usage: node tests/android-cdp-lab.mjs <serial> [--multi-world | --browser-entry | --request-fixture]');
 }
 
 const BINDING = 'cemFixtureBinding';
@@ -144,9 +149,34 @@ function injectedFor(letter) {
 }
 
 const requests = Object.fromEntries(LETTERS.map(letter => [letter, 0]));
+const requestStages = ['baseline', 'blocked', 'restored'];
+const requestPath = REQUEST_FIXTURE ? `/cem-request-${randomBytes(16).toString('hex')}` : null;
+const arrivals = Object.fromEntries(requestStages.map(name => [name, { page: 0, candidate: 0, control: 0 }]));
+let expectedPause;
+let unexpectedPause = false;
+function serveRequestFixture(req, res) {
+  for (const stage of requestStages) {
+    const root = `${requestPath}/${stage}`;
+    if (req.method !== 'GET' || ![root, `${root}/candidate`, `${root}/control`].includes(req.url)) continue;
+    const kind = req.url === root ? 'page' : req.url.slice(root.length + 1);
+    arrivals[stage][kind]++;
+    if (kind !== 'page') return res.writeHead(204, { 'Cache-Control': 'no-store' }).end();
+    return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }).end(`
+      <!doctype html><meta charset=utf-8><title>CEM loopback request fixture</title><body>
+      <script>
+      const paths = ${JSON.stringify([`${root}/candidate`, `${root}/control`])};
+      const result = response => response.status === 'fulfilled' ? (response.value.ok ? 'ok' : 'http-error')
+        : response.reason instanceof TypeError ? 'network-error' : 'other-error';
+      Promise.allSettled(paths.map(path => fetch(path, {cache:'no-store', signal:AbortSignal.timeout(6000)})))
+        .then(responses => window.__cemRequestResult = {stage:${JSON.stringify(stage)}, results:responses.map(result)});
+      </script>`);
+  }
+  return res.writeHead(404, { 'Cache-Control': 'no-store' }).end();
+}
 let fixturePort = 0;
 let fixtureListening = false;
 const server = createServer((req, res) => {
+  if (REQUEST_FIXTURE) return serveRequestFixture(req, res);
   const letter = req.url?.startsWith('/') ? req.url.slice(1) : '';
   if (!LETTERS.includes(letter) || req.url !== `/${letter}`) {
     res.writeHead(404, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' }).end('not found');
@@ -190,8 +220,18 @@ function onMessage(event) {
     else call.resolve(message.result);
     return;
   }
-  // Runtime/Page events from any other target must not mutate lab state.
+  // Events from any other target must not mutate lab state.
   if (!pageSessionId || message.sessionId !== pageSessionId) return;
+  if (REQUEST_FIXTURE && message.method === 'Fetch.requestPaused') {
+    if (expectedPause && !expectedPause.id && message.params.request?.url === expectedPause.url &&
+        message.params.request.method === 'GET' && typeof message.params.requestId === 'string' &&
+        message.params.responseStatusCode === undefined) {
+      expectedPause.id = message.params.requestId;
+    } else {
+      unexpectedPause = true;
+    }
+    return;
+  }
   if (message.method === 'Runtime.executionContextCreated') {
     contexts.set(message.params.context.id, message.params.context);
   } else if (message.method === 'Runtime.executionContextDestroyed') {
@@ -332,7 +372,7 @@ async function runBrowserEntry() {
   }, null, 2));
 }
 
-async function runFixture() {
+async function openDisposableTarget() {
   const policy = adb('shell', 'dumpsys', 'window', 'policy');
   if (/^\s*inputRestricted=true\s*$/m.test(policy)) throw new Error('Device is locked; fixture target was not created');
   server.listen(0, '127.0.0.1');
@@ -351,8 +391,66 @@ async function runFixture() {
   const attached = await send('Target.attachToTarget', { targetId, flatten: true });
   pageSessionId = attached.sessionId;
   if (!pageSessionId) throw new Error('Could not attach to the isolated fixture target');
-
   await send('Page.enable', {}, pageSessionId);
+  return { browserVersion, wsUrl };
+}
+
+async function runRequestFixture() {
+  const { browserVersion } = await openDisposableTarget();
+  const { targetInfo } = await send('Target.getTargetInfo', { targetId });
+  if (targetInfo?.targetId !== targetId || targetInfo?.type !== 'page' ||
+      targetInfo.browserContextId !== browserContextId) {
+    throw new Error('Browser did not attest the new target belongs to the disposable context');
+  }
+  const origin = `http://127.0.0.1:${devicePort}`;
+  const roundMs = {};
+  let explicitBlocks = 0;
+  for (const stage of requestStages) {
+    const started = performance.now();
+    const url = `${origin}${requestPath}/${stage}`;
+    const block = stage === 'blocked';
+    if (block) {
+      expectedPause = { url: `${url}/candidate`, id: null };
+      await send('Fetch.enable', {
+        patterns: [{ urlPattern: expectedPause.url, requestStage: 'Request' }],
+      }, pageSessionId);
+    }
+    try {
+      const navigation = await send('Page.navigate', { url }, pageSessionId);
+      if (navigation.errorText || !navigation.loaderId) throw new Error(`Fixture navigation failed: ${stage}`);
+      if (block) {
+        const id = await waitFor('exact candidate request to pause', () => expectedPause.id ?? undefined);
+        await send('Fetch.failRequest', { requestId: id, errorReason: 'BlockedByClient' }, pageSessionId);
+        explicitBlocks++;
+      }
+      const outcome = await waitFor('fixture page request results', async () => {
+        try {
+          const value = await evaluate(pageSessionId, 'window.__cemRequestResult');
+          return value?.stage === stage ? value.results : undefined;
+        } catch { return undefined; }
+      });
+      if (outcome[0] !== (block ? 'network-error' : 'ok') || outcome[1] !== 'ok') {
+        throw new Error(`Unexpected page outcomes: ${stage}`);
+      }
+    } finally {
+      if (block && ws.readyState === WebSocket.OPEN) await send('Fetch.disable', {}, pageSessionId);
+      expectedPause = undefined;
+    }
+    roundMs[stage] = Math.round(performance.now() - started);
+  }
+  const passed = !unexpectedPause && explicitBlocks === 1 && requestStages.every(stage =>
+    arrivals[stage].page === 1 && arrivals[stage].control === 1 &&
+    arrivals[stage].candidate === (stage === 'blocked' ? 0 : 1));
+  console.log(JSON.stringify({
+    mode: 'request-fixture', device: { ...deviceProperties, chrome: browserVersion.product },
+    disposableTargetAttested: true, exactLoopbackRequestOnly: true, explicitBlocks, arrivals, roundMs,
+    cemDnrUsed: false, productionNetworkVerified: false, result: passed ? 'pass' : 'fail',
+  }, null, 2));
+  if (!passed) process.exitCode = 1;
+}
+
+async function runFixture() {
+  const { browserVersion, wsUrl } = await openDisposableTarget();
   await send('Runtime.enable', {}, pageSessionId);
   const scriptIdentifiers = [];
   for (const [world, letter] of WORLDS) {
@@ -532,6 +630,7 @@ try {
     sdk: adb('shell', 'getprop', 'ro.build.version.sdk').trim(),
   };
   if (BROWSER_ENTRY) await runBrowserEntry();
+  else if (REQUEST_FIXTURE) await runRequestFixture();
   else await runFixture();
 } catch (error) {
   failure = error;

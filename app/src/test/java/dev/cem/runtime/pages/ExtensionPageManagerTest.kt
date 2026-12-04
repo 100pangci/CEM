@@ -63,7 +63,7 @@ class ExtensionPageManagerTest {
         assertEquals("text/html", loaded.mime)
         assertEquals(PAGE_POPUP_HTML, String(loaded.bytes, Charsets.UTF_8))
         assertEquals(
-            ExtensionPageSecurityPolicy.CONTENT_SECURITY_POLICY,
+            ExtensionPageSecurityPolicy.STATIC_CONTENT_SECURITY_POLICY,
             loaded.headers["Content-Security-Policy"],
         )
         assertEquals("nosniff", loaded.headers["X-Content-Type-Options"])
@@ -99,6 +99,65 @@ class ExtensionPageManagerTest {
         ) as ExtensionPageLoadResult.Rejected
         assertEquals(ExtensionPageFailureReason.NAVIGATION_BLOCKED, rejected.reason)
         assertFalse(manager.navigationAllowed(handle, ExtensionPageUrl.startUrl(foreign, "popup.html")).allowed)
+    }
+
+    @Test
+    fun productionStaticPolicyServesRawSameOriginModulesWithoutExecutingScripts() {
+        val moduleSource = "document.title = 'must not run';"
+        val extension = fixture.install(
+            files = mapOf(
+                "popup.html" to "<script type=\"module\" src=\"assets/popup.mjs\"></script>".toByteArray(),
+                "assets/popup.mjs" to moduleSource.toByteArray(),
+            ),
+        )
+        val manager = fixture.manager(policy = ExtensionPageHostPolicy.productionStaticPages)
+        val (launch, handle) = openAndClaim(manager, extension.id)
+
+        assertFalse(launch.info.javaScriptEnabled)
+        val document = manager.load(handle, launch.startUrl) as ExtensionPageLoadResult.Loaded
+        assertTrue(String(document.bytes, Charsets.UTF_8).contains("type=\"module\""))
+        assertEquals(
+            ExtensionPageSecurityPolicy.STATIC_CONTENT_SECURITY_POLICY,
+            document.headers["Content-Security-Policy"],
+        )
+
+        val moduleUrl = ExtensionPageUrl.startUrl(extension.id, "assets/popup.mjs")
+        assertTrue(manager.navigationAllowed(handle, moduleUrl).allowed)
+        val module = manager.load(handle, moduleUrl) as ExtensionPageLoadResult.Loaded
+        assertEquals("text/javascript", module.mime)
+        assertEquals(moduleSource, String(module.bytes, Charsets.UTF_8))
+        assertEquals(
+            ExtensionPageSecurityPolicy.STATIC_CONTENT_SECURITY_POLICY,
+            module.headers["Content-Security-Policy"],
+        )
+    }
+
+    @Test
+    fun scriptExecutionRequiresSeparatePerExtensionPolicyAllowlist() {
+        val scriptScoped = fixture.install()
+        val staticOnly = fixture.install(manifest = pageManifest(version = "2.0"))
+        assertFalse(scriptScoped.id == staticOnly.id)
+        val manager = fixture.manager(
+            policy = ExtensionPageHostPolicy(
+                allowedExtensionIds = setOf(scriptScoped.id, staticOnly.id),
+                scriptExecutionExtensionIds = setOf(scriptScoped.id),
+            ),
+        )
+        val (scriptLaunch, scriptHandle) = openAndClaim(manager, scriptScoped.id)
+        val (staticLaunch, staticHandle) = openAndClaim(manager, staticOnly.id)
+
+        assertTrue(scriptLaunch.info.javaScriptEnabled)
+        assertFalse(staticLaunch.info.javaScriptEnabled)
+        assertEquals(
+            ExtensionPageSecurityPolicy.CONTENT_SECURITY_POLICY,
+            (manager.load(scriptHandle, scriptLaunch.startUrl) as ExtensionPageLoadResult.Loaded)
+                .headers["Content-Security-Policy"],
+        )
+        assertEquals(
+            ExtensionPageSecurityPolicy.STATIC_CONTENT_SECURITY_POLICY,
+            (manager.load(staticHandle, staticLaunch.startUrl) as ExtensionPageLoadResult.Loaded)
+                .headers["Content-Security-Policy"],
+        )
     }
 
     @Test

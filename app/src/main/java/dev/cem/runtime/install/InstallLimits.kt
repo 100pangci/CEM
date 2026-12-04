@@ -34,6 +34,17 @@ internal data class InstallLimits(
     val maxLegacySnapshotBytes: Long = 64L * 1024 * 1024,
     /** Space that must remain available while a snapshot is being written. */
     val minFreeDiskBytes: Long = 16L * 1024 * 1024,
+    /** Maximum installations represented in one private store backup. */
+    val maxBackupInstallations: Int = 64,
+    /**
+     * Bound for one complete backup stream, including metadata and checksums.
+     * This permits a backup at the committed-store cap plus bounded state and
+     * framing overhead for every installation.
+     */
+    val maxBackupBytes: Long = run {
+        val overhead = maxBackupInstallations.toLong() * (maxStateBytes.toLong() + 76L) + 48L
+        maxStoreBytes.coerceAtMost(Long.MAX_VALUE - overhead) + overhead
+    },
 ) {
     init {
         require(maxArchiveBytes > 0L) { "maxArchiveBytes must be positive" }
@@ -62,6 +73,9 @@ internal data class InstallLimits(
         require(maxLegacySnapshotBytes <= Int.MAX_VALUE.toLong() / 2L) {
             "maxLegacySnapshotBytes is too large for the in-memory legacy reader"
         }
+        require(maxBackupInstallations > 0) { "maxBackupInstallations must be positive" }
+        require(maxBackupInstallations <= 1_000_000) { "maxBackupInstallations is too large" }
+        require(maxBackupBytes >= 48L) { "maxBackupBytes is too small for a backup header" }
         require(minFreeDiskBytes >= 0L) { "minFreeDiskBytes must not be negative" }
         require(maxIndexBytes <= Int.MAX_VALUE.toLong()) {
             "snapshot index does not fit in a single array"

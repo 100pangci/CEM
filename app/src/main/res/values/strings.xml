@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">CEM 扩展管理</string>
-    <string name="app_phase">Phase 3.2 · 扩展页面管理</string>
+    <string name="app_phase">Phase 4.1 · 隔离扩展页面</string>
     <string name="host_adapter_evidence">适配证据：%1$s</string>
     <string name="host_binding_cache">绑定缓存：%1$s</string>
     <string name="host_adapter_component">%1$s：%2$s</string>
@@ -19,7 +19,11 @@
     <string name="extension_page_options_name">选项页</string>
     <string name="extension_page_host_unavailable">已声明%1$s，但当前版本无法打开。</string>
     <string name="extension_page_extension_disabled">已声明%1$s，但扩展已停用。</string>
-    <string name="extension_pages_capabilities_note">打开后，页面会在禁用脚本的受限本地 WebView 中显示静态内容。CEM 不会注入 chrome.* API、授予扩展权限，也不会将页面接入 Chrome Runtime。</string>
+    <string name="extension_pages_capabilities_note">页面仅以静态内容显示在受限 WebView 中。页面专属的私有 HTTPS origin 只提供当前扩展快照的本地资源；同源页面链接可用，跨扩展与外部导航、网络请求均阻止。脚本和模块禁用；不注入 chrome.* API，不授予扩展权限，也不接入 Chrome Runtime。</string>
+    <string name="dialog_open_page_title">查看扩展静态页面？</string>
+    <string name="dialog_open_page_body">将从 CEM 当前安装快照读取“%1$s”的%2$s页面，在该扩展专属的私有 HTTPS origin 上显示原始 HTML 及其本地样式、图片和字体。</string>
+    <string name="dialog_open_page_boundary">页面脚本（包括模块）禁用。只允许访问本扩展同源本地资源及页面；CEM 阻止外部网络与外部或跨扩展导航。页面没有 chrome.* API、Chrome Runtime 或扩展权限。此确认仅允许本次静态查看，不修改扩展权限；关闭、禁用、更新或卸载后页面会话终止。</string>
+    <string name="dialog_open_page_confirm">打开静态页面</string>
     <string name="store_auto_title">应用商店更新</string>
     <string name="store_auto_toggle">自动检查并安装安全更新</string>
     <string name="store_auto_note">默认关闭。开启后，CEM 每天在非计量网络上检查签名的商店扩展。新增权限、站点或脚本匹配范围的版本须手动确认。</string>
@@ -175,6 +179,14 @@
     <string name="diagnostics_export_cancelled">已取消导出</string>
     <string name="diagnostics_export_file_name">cem-diagnostics-%1$s.json</string>
     <string name="diagnostics_export_none">尚未导出。</string>
+    <string name="installation_backup_title">扩展安装库备份</string>
+    <string name="installation_backup_warning">备份未加密，包含扩展文件，不包含 Chrome 数据或扩展运行时存储。只向空安装库恢复；恢复项视为未验证的本地包，保持禁用并清除授权。</string>
+    <string name="installation_backup_export">导出安装库备份</string>
+    <string name="installation_backup_import">从备份恢复到空安装库</string>
+    <string name="installation_backup_saved">安装库备份已保存。</string>
+    <plurals name="installation_backup_restored">
+        <item quantity="other">已恢复 %1$d 项扩展，均保持禁用。</item>
+    </plurals>
 
     <string name="error_operation_failed">操作失败：%1$s</string>
     <string name="error_repository_banner">CEM 报告：%1$s</string>

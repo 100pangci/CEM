@@ -160,6 +160,17 @@ internal fun CemApp(
         }
     }
 
+    val backupPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri: Uri? ->
+        if (uri != null) viewModel.backupInstallations(uri)
+    }
+    val restorePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) viewModel.restoreInstallations(uri)
+    }
+
     fun openZipPicker(updateId: String?) {
         if (viewModel.isImportBusy() || importPickerOpen) {
             viewModel.notifyImportBusy()
@@ -277,6 +288,9 @@ internal fun CemApp(
                                 onAutoUpdates = viewModel::setAutoUpdates,
                                 exporting = exporting,
                                 exportFeedback = exportFeedback,
+                                backupAvailable = INSTALLATION_BACKUP_ACTION !in busyIds && !importPickerOpen,
+                                onBackup = { backupPicker.launch("cem-installations.cembak") },
+                                onRestore = { restorePicker.launch(arrayOf("application/octet-stream")) },
                                 onExport = {
                                     val stamp = DateTimeFormatter
                                         .ofPattern("yyyyMMdd-HHmmss")

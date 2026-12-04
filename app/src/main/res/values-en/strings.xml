@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">CEM Extension Manager</string>
-    <string name="app_phase">Phase 3.2 · Extension page management</string>
+    <string name="app_phase">Phase 4.1 · Isolated extension pages</string>
     <string name="host_adapter_evidence">Adapter evidence: %1$s</string>
     <string name="host_binding_cache">Binding cache: %1$s</string>
     <string name="host_adapter_component">%1$s: %2$s</string>
@@ -19,7 +19,11 @@
     <string name="extension_page_options_name">options page</string>
     <string name="extension_page_host_unavailable">The declared %1$s page cannot be opened in this build.</string>
     <string name="extension_page_extension_disabled">The declared %1$s page cannot be opened while this extension is disabled.</string>
-    <string name="extension_pages_capabilities_note">Pages open as static content in a restricted local WebView with scripts disabled. CEM does not inject chrome.* APIs, grant extension permissions, or connect pages to Chrome’s runtime.</string>
+    <string name="extension_pages_capabilities_note">Pages render only as static content in a restricted WebView. Their private HTTPS origin serves local resources from the current extension snapshot; same-origin page links work, while cross-extension and external navigation and network requests are blocked. Scripts and modules stay disabled. CEM injects no chrome.* APIs, grants no extension permissions, and does not connect pages to Chrome Runtime.</string>
+    <string name="dialog_open_page_title">View this static extension page?</string>
+    <string name="dialog_open_page_body">CEM will read the %2$s page for “%1$s” from its current installed snapshot and render the original HTML with its local styles, images, and fonts on an HTTPS origin private to that extension.</string>
+    <string name="dialog_open_page_boundary">Page scripts, including modules, are disabled. Only this extension’s same-origin local resources and pages are available; CEM blocks external network requests and external or cross-extension navigation. The page has no chrome.* APIs, Chrome Runtime, or extension permissions. This confirmation allows only this static view and does not change extension permissions. Closing, disabling, updating, or uninstalling ends the page session.</string>
+    <string name="dialog_open_page_confirm">Open static page</string>
     <string name="store_auto_title">Chrome Web Store updates</string>
     <string name="store_auto_toggle">Automatically check and install eligible updates</string>
     <string name="store_auto_note">Off by default. If enabled, CEM checks signed store extensions daily on an unmetered connection. New permissions, sites, or script match scopes require manual confirmation.</string>
@@ -175,6 +179,15 @@
     <string name="diagnostics_export_cancelled">Export cancelled</string>
     <string name="diagnostics_export_file_name">cem-diagnostics-%1$s.json</string>
     <string name="diagnostics_export_none">Not exported yet.</string>
+    <string name="installation_backup_title">Extension installation backup</string>
+    <string name="installation_backup_warning">This unencrypted backup contains extension files, not Chrome data or extension runtime storage. Restore requires an empty installation library. Restored items are treated as unverified local packages, kept disabled, and lose all grants.</string>
+    <string name="installation_backup_export">Export installation backup</string>
+    <string name="installation_backup_import">Restore into empty installation library</string>
+    <string name="installation_backup_saved">Installation backup saved.</string>
+    <plurals name="installation_backup_restored">
+        <item quantity="one">Restored %1$d extension. It remains disabled.</item>
+        <item quantity="other">Restored %1$d extensions. All remain disabled.</item>
+    </plurals>
 
     <string name="error_operation_failed">Operation failed: %1$s</string>
     <string name="error_repository_banner">CEM reports: %1$s</string>

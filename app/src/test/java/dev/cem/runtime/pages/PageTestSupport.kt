@@ -92,7 +92,7 @@ internal class PageFixture : AutoCloseable {
     fun manager(
         limits: ExtensionPageLimits = ExtensionPageLimits(),
         clock: () -> Long = System::currentTimeMillis,
-        policy: ExtensionPageHostPolicy = ExtensionPageHostPolicy.experimentalAll,
+        policy: ExtensionPageHostPolicy = ExtensionPageHostPolicy.productionStaticPages,
     ): ExtensionPageManager =
         ExtensionPageManager(InstallationPageCatalog(::lookup), limits, clock, policy)
 

@@ -229,6 +229,21 @@ internal class ManagerRepository private constructor(private val app: Context) {
 
     suspend fun refresh() { if (!loaded) write { ensureLoaded() } }
 
+    suspend fun backupInstallations(uri: Uri) = write {
+        val output = app.contentResolver.openOutputStream(uri, "wt") ?: throw ManagerFailure("BACKUP_OPEN_FAILED")
+        output.use(store::backupTo)
+    }
+
+    suspend fun restoreInstallations(uri: Uri): Int = write {
+        if (pending != null) throw ManagerFailure("IMPORT_BUSY")
+        ensureLoaded()
+        if (extensions.value.isNotEmpty()) throw ManagerFailure("BACKUP_DESTINATION_NOT_EMPTY")
+        val input = app.contentResolver.openInputStream(uri) ?: throw ManagerFailure("BACKUP_OPEN_FAILED")
+        val restored = input.use(runtime::restoreInstallations)
+        mutableExtensions.value = restored.map { it.summary() }.sortedBy { it.id }
+        restored.size
+    }
+
     suspend fun prepare(uri: Uri, isDirectory: Boolean, updateId: String? = null): ImportPreview =
         prepareImport(updateId) { _, checkCancelled ->
             val file = File.createTempFile("pending-", ".archive", staging)

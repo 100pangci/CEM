@@ -285,6 +285,7 @@ constexpr char kPrelude[] = R"CEMJS((function () {
     for (const name of surface.events || []) addApiEvent(name);
     namespaces.forEach(function (space) { Object.freeze(space); });
     Object.defineProperty(g, 'chrome', { value: chrome });
+    Object.defineProperty(g, 'browser', { value: chrome });
   }
 
   function dispatchApiEvent(name, payload) {
@@ -1451,9 +1452,14 @@ class EngineImpl final : public Engine,
     size_t request_size = 0;
     const char* request_text = JS_ToCStringLen(context, &request_size, argv[0]);
     if (request_text == nullptr) return JS_EXCEPTION;
-    if (request_size == 0 || request_size > kHardMaxApiRequestBytes) {
+    if (request_size > kHardMaxApiRequestBytes) {
       JS_FreeCString(context, request_text);
-      return JS_ThrowRangeError(context, "extension API request exceeds its byte limit");
+      // Preserve the same wire error as the owner without crossing JNI/Binder.
+      return JS_NewString(context, "{\"error\":\"LIMIT_EXCEEDED\"}");
+    }
+    if (request_size == 0) {
+      JS_FreeCString(context, request_text);
+      return JS_ThrowTypeError(context, "extension API request is empty");
     }
     std::string request(request_text, request_size);
     JS_FreeCString(context, request_text);

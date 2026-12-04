@@ -75,6 +75,7 @@ internal fun ExtensionsScreen(
     onUninstall: (ManagedExtension) -> Unit,
 ) {
     var permissionTarget by remember { mutableStateOf<ManagedExtension?>(null) }
+    var pageOpenTarget by remember { mutableStateOf<Pair<ManagedExtension, ExtensionPageKind>?>(null) }
     var uninstallTarget by remember { mutableStateOf<ManagedExtension?>(null) }
 
     var storeDialogOpen by rememberSaveable { mutableStateOf(false) }
@@ -155,7 +156,7 @@ internal fun ExtensionsScreen(
                             }
                         },
                         onPermissions = { permissionTarget = extension },
-                        onOpenPage = { kind -> onOpenPage(extension, kind) },
+                        onOpenPage = { kind -> pageOpenTarget = extension to kind },
                         onUninstall = { uninstallTarget = extension },
                     )
                 }
@@ -198,6 +199,38 @@ internal fun ExtensionsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { permissionTarget = null }) { Text(stringResource(R.string.dialog_cancel)) }
+            },
+        )
+    }
+
+    pageOpenTarget?.let { (extension, kind) ->
+        val pageName = stringResource(when (kind) {
+            ExtensionPageKind.POPUP -> R.string.extension_page_popup_name
+            ExtensionPageKind.OPTIONS -> R.string.extension_page_options_name
+        })
+        AlertDialog(
+            onDismissRequest = { pageOpenTarget = null },
+            title = { Text(stringResource(R.string.dialog_open_page_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.dialog_open_page_body, extension.name, pageName))
+                    Text(stringResource(R.string.dialog_open_page_boundary))
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pageOpenTarget = null
+                        onOpenPage(extension, kind)
+                    },
+                ) {
+                    Text(stringResource(R.string.dialog_open_page_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pageOpenTarget = null }) {
+                    Text(stringResource(R.string.dialog_cancel))
+                }
             },
         )
     }

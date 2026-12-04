@@ -31,6 +31,7 @@ internal object IsolatedWorkerProtocol {
     const val KEY_API_REQUEST_ID = "apiRequestId"
     const val KEY_API_REQUEST = "apiRequest"
     const val KEY_API_REPLY = "apiReply"
+    const val KEY_TIMING_DIAGNOSTICS = "timingDiagnostics"
 
     const val MAX_REASON_CHARS = 512
 }

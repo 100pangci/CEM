@@ -15,6 +15,10 @@
 - 独立 CEM 商店更新：从扩展页发起检查，预览中核对既有授权与新增权限。检查同版本、撤架、未提供 Android 包和来源替换失败时保留现有版本。
 - CDP：仅专用授权设备构建 `./gradlew --no-daemon assembleDebug -PcemCdpLab=true`。启用既有 CEM Chrome 作用域，在已运行且自身 DevTools 原本可用的目标 Chrome 三点菜单打开扩展面板，自愿点按 **运行隔离执行实验**。不添加 `adb forward`，不修改 Chrome 设置；若旧模块还在进程中，让用户在保存网页输入后重启 Chrome。`PASSED` 要求固定临时顶层夹具的首脚本、刷新及加载后的隔离世界 `fixture.echo` 往返均通过；主世界不得获得绑定或回复函数，权限门须拒绝主世界及撤权后的重放，前后须确认同一 frame 和 loader。这不是 Runtime、第三方扩展、任意标签或弹窗通过。结束后恢复常规 APK。
 
+## Phase 4.1：安装库备份与迁移
+
+在 CEM 的 **诊断 → 扩展安装库备份** 中，通过系统文件选择器导出 `.cembak`。文件未加密，包含原样扩展资源；只选自己信任的保存位置。恢复只接受空安装库，不指导用户清空现有库。测试移到新安装的独立环境，再选择备份文件，核对条目和清单内容，且全部为禁用、没有既有授权、没有已验签商店来源。需要保留官方更新信任时，用官方商店重新安装并授权；恢复的本地包不能冒充原已验签安装。此功能不搬迁 Chrome 浏览数据，也不备份 `storage.local`、用户脚本或 DNR 运行状态。
+
 ## Phase 4.0：Chrome DNR 服务端验收（当前生产仍阻塞）
 
 先确认待验收浏览器构建提供**已验证并授权**的 Chrome 请求入口，且真实扩展已接入该入口。`python -I tests/dnr-http-acceptance.py --port 0` 只在回环地址启动独立验收源站，输出 `baseline`、`enabled`、`disabled` 三个一次性 URL。只在专用测试会话中按顺序打开，分别使用无测试规则、启用仅拦截 `/cem-dnr/candidate/` 的测试规则、禁用测试扩展三种状态。每轮等待页面标记完成，再进入下一轮；保留观察窗口记录迟到请求，最后结束源站并保存聚合 JSON。
@@ -58,7 +62,10 @@ python -I tests/android-host-lab.py "$SERIAL" --token-file artifacts/phase05-loc
 ```sh
 node tests/android-cdp-lab.mjs "$SERIAL"
 node tests/android-cdp-lab.mjs "$SERIAL" --multi-world
+node tests/android-cdp-lab.mjs "$SERIAL" --request-fixture
 ```
+
+`--request-fixture` 只在自己新建的 OTR Target 上测试 CDP Fetch：浏览器须报告 Target 属于同一临时 context，只能拦截本轮随机路径的精确回环候选请求。源站必须分别收到候选 1 / 0 / 1 次，对照三轮都到达，且浏览器报告拦截轮候选发生网络错误。它不调用 CEM DNR，也不提供普通标签的生产网络接入。
 
 仅在可信独占开发机运行；即使绑定 loopback，临时浏览器级端点在转发期间也不是按应用授权。测试必须创建一次性 OTR context，结束后核查 `adb forward --list` 与 `adb reverse --list`。若导航时 USB 断开，脚本已请求 context 在连接断开时自动销毁，但设备端清理仍需重连后复核；仅清除错误日志对应的本轮残留端口，不执行 `--remove-all`。不要把创建后接管再导航，等同于网页直接打开的第一次导航。证据见 [Java](evidence/phase05-android-java-arm64.json)、[Android CDP 单 World](evidence/phase05-android-cdp.md) 与 [Phase 1.5 多 World](evidence/phase15-execution.md)。
 

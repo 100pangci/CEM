@@ -63,17 +63,25 @@ internal fun extensionPageManager(
  * experimental policy opts into it. This keeps the default production page
  * entry from gaining WebRTC or other script-driven network paths.
  */
-internal data class ExtensionPageHostPolicy(
-    val allowedExtensionIds: Set<String> = emptySet(),
+internal class ExtensionPageHostPolicy(
+    allowedExtensionIds: Set<String> = emptySet(),
     val allowAllInstalledExtensions: Boolean = false,
-    val javaScriptEnabled: Boolean = false,
+    /** Separate host-owned opt-in. Production policy never enables scripts. */
+    scriptExecutionExtensionIds: Set<String> = emptySet(),
 ) {
+    val allowedExtensionIds: Set<String> = java.util.Collections.unmodifiableSet(allowedExtensionIds.toSet())
+    val scriptExecutionExtensionIds: Set<String> =
+        java.util.Collections.unmodifiableSet(scriptExecutionExtensionIds.toSet())
+
     init {
         require(allowedExtensionIds.all { InstallPaths.isExtensionId(it) }) {
             "allowed page extension ids must be valid extension ids"
         }
-        require(!javaScriptEnabled || allowAllInstalledExtensions || allowedExtensionIds.isNotEmpty()) {
-            "script-enabled page hosting requires an explicit extension scope"
+        require(scriptExecutionExtensionIds.all { InstallPaths.isExtensionId(it) }) {
+            "script-enabled page extension ids must be valid extension ids"
+        }
+        require(scriptExecutionExtensionIds.all { it in allowedExtensionIds }) {
+            "script execution must be separately scoped to explicitly allowed extensions"
         }
     }
 
@@ -83,19 +91,22 @@ internal data class ExtensionPageHostPolicy(
     fun allows(extensionId: String): Boolean =
         allowAllInstalledExtensions || extensionId in allowedExtensionIds
 
+    fun allowsScriptExecution(extensionId: String): Boolean =
+        extensionId in scriptExecutionExtensionIds
+
     companion object {
         val disabled = ExtensionPageHostPolicy()
         /** Installed popup/options documents are exposed with scripts disabled. */
         val productionStaticPages = ExtensionPageHostPolicy(allowAllInstalledExtensions = true)
-        /** Deliberate opt-in for local security and rendering experiments. */
-        val experimentalAll = ExtensionPageHostPolicy(
-            allowAllInstalledExtensions = true,
-            javaScriptEnabled = true,
-        )
 
-        /** Test-only fixture scope; this is the only supported script-enabled allowlist. */
-        fun fixtures(vararg extensionIds: String): ExtensionPageHostPolicy =
-            ExtensionPageHostPolicy(extensionIds.toSet(), javaScriptEnabled = true)
+        /** Script-enabled policy for an explicit, extension-scoped rendering fixture. */
+        fun fixtures(vararg extensionIds: String): ExtensionPageHostPolicy {
+            val ids = extensionIds.toSet()
+            return ExtensionPageHostPolicy(
+                allowedExtensionIds = ids,
+                scriptExecutionExtensionIds = ids,
+            )
+        }
     }
 }
 
@@ -244,7 +255,7 @@ internal class ExtensionPageManager(
             pagePath = declaration.path,
             startUrl = ExtensionPageUrl.startUrl(request.extensionId, declaration.path),
             presentation = declaration.presentation,
-            javaScriptEnabled = policy.javaScriptEnabled,
+            javaScriptEnabled = policy.allowsScriptExecution(request.extensionId),
             capabilities = ExtensionPageCapabilities.current,
         )
         pending[token] = PendingLaunch(info, installation.reference, expiresAt)

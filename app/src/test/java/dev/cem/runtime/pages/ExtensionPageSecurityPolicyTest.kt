@@ -76,6 +76,56 @@ class ExtensionPageSecurityPolicyTest {
     }
 
     @Test
+    fun scriptExecutionTrustIsSeparateAndCannotBeInheritedByAnAllowAllPolicy() {
+        val first = "a".repeat(32)
+        val second = "b".repeat(32)
+        val production = ExtensionPageHostPolicy.productionStaticPages
+        assertTrue(production.allows(first))
+        assertFalse(production.allowsScriptExecution(first))
+
+        assertThrows(IllegalArgumentException::class.java) {
+            ExtensionPageHostPolicy(
+                allowAllInstalledExtensions = true,
+                scriptExecutionExtensionIds = setOf(first),
+            )
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ExtensionPageHostPolicy(
+                allowedExtensionIds = setOf(first),
+                scriptExecutionExtensionIds = setOf(second),
+            )
+        }
+
+        val scoped = ExtensionPageHostPolicy(
+            allowedExtensionIds = setOf(first, second),
+            scriptExecutionExtensionIds = setOf(first),
+        )
+        assertTrue(scoped.allowsScriptExecution(first))
+        assertFalse(scoped.allowsScriptExecution(second))
+    }
+
+    @Test
+    fun hostAndScriptAllowlistsAreDefensiveSnapshots() {
+        val first = "a".repeat(32)
+        val second = "b".repeat(32)
+        val allowedIds = mutableSetOf(first, second)
+        val scriptIds = mutableSetOf(first)
+        val policy = ExtensionPageHostPolicy(
+            allowedExtensionIds = allowedIds,
+            scriptExecutionExtensionIds = scriptIds,
+        )
+
+        allowedIds.clear()
+        scriptIds.clear()
+        scriptIds += second
+
+        assertTrue(policy.allows(first))
+        assertTrue(policy.allows(second))
+        assertTrue(policy.allowsScriptExecution(first))
+        assertFalse(policy.allowsScriptExecution(second))
+    }
+
+    @Test
     fun responseHeadersAreDefensive() {
         val headers = ExtensionPageSecurityPolicy.responseHeaders()
         assertEquals(

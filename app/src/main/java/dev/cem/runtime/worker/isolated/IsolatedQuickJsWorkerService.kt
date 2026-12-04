@@ -11,6 +11,7 @@ import android.os.Message
 import android.os.Messenger
 import android.os.Process
 import android.os.SharedMemory
+import android.util.Log
 import dev.cem.contract.ExtensionInstallation
 import dev.cem.contract.InstallationRef
 import dev.cem.contract.ProfileKey
@@ -25,6 +26,7 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /** QuickJS host whose Linux UID is isolated from CEM storage, grants and network permissions. */
@@ -46,8 +48,10 @@ internal class IsolatedQuickJsWorkerService : Service() {
     private class ApiRequestSession(
         val id: String,
         val owner: Messenger,
+        private val timingDiagnostics: Boolean,
     ) {
         private val nextRequestId = AtomicLong(1L)
+        private val firstRpcTiming = AtomicBoolean(false)
         val pending = ConcurrentHashMap<Long, PendingApiReply>()
 
         fun dispatch(service: Messenger, request: String): ByteArray? {
@@ -67,18 +71,28 @@ internal class IsolatedQuickJsWorkerService : Service() {
                 }
                 replyTo = service
             }
+            val measureFirstRpc = timingDiagnostics && firstRpcTiming.compareAndSet(false, true)
+            val rpcStartedAt = if (measureFirstRpc) System.nanoTime() else 0L
             try {
                 owner.send(message)
             } catch (_: Exception) {
                 pending.remove(requestId, reply)
+                if (measureFirstRpc) logFirstRpc(rpcStartedAt, replied = false)
                 return null
             }
-            return try {
+            val result = try {
                 reply.await()?.toByteArray(Charsets.UTF_8)
                     ?.takeIf { it.size <= WorkerApiLimits.MAX_REPLY_BYTES }
             } finally {
                 pending.remove(requestId, reply)
             }
+            if (measureFirstRpc) logFirstRpc(rpcStartedAt, replied = result != null)
+            return result
+        }
+
+        private fun logFirstRpc(startedAt: Long, replied: Boolean) {
+            val elapsedMillis = (System.nanoTime() - startedAt) / 1_000_000.0
+            Log.i(TIMING_TAG, "isolated_worker first_api_rpc_round_trip_ms=$elapsedMillis replied=$replied")
         }
 
         fun failPending() {
@@ -176,10 +190,18 @@ internal class IsolatedQuickJsWorkerService : Service() {
         if (apiSurface.length > WorkerApiLimits.MAX_SURFACE_CHARS || apiSurface.any(Char::isISOControl)) {
             return startFailed(callback, sessionId, "worker API surface is invalid")
         }
-        val apiSession = ApiRequestSession(sessionId, callback)
+        val timingDiagnostics = data.getBoolean(IsolatedWorkerProtocol.KEY_TIMING_DIAGNOSTICS, false)
+        val apiSession = ApiRequestSession(sessionId, callback, timingDiagnostics)
 
+        val engineStartupStartedAt = if (timingDiagnostics) System.nanoTime() else 0L
         val listener = object : WorkerListener {
-            override fun onStarted() = send(callback, IsolatedWorkerProtocol.STARTED, sessionId)
+            override fun onStarted() {
+                if (engineStartupStartedAt != 0L) {
+                    val elapsedMillis = (System.nanoTime() - engineStartupStartedAt) / 1_000_000.0
+                    Log.i(TIMING_TAG, "isolated_worker engine_ready_ms=$elapsedMillis")
+                }
+                send(callback, IsolatedWorkerProtocol.STARTED, sessionId)
+            }
 
             override fun onStartFailed(reason: String) =
                 startFailed(callback, sessionId, reason)
@@ -320,5 +342,9 @@ internal class IsolatedQuickJsWorkerService : Service() {
         value.length == 36 && UUID.fromString(value).toString() == value
     } catch (_: IllegalArgumentException) {
         false
+    }
+
+    private companion object {
+        const val TIMING_TAG = "CemWorkerSmoke"
     }
 }

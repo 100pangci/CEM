@@ -4,8 +4,12 @@ import dev.cem.contract.ExtensionInstallation
 import dev.cem.runtime.install.crx.Crx3Verifier
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.CopyOption
@@ -20,6 +24,9 @@ import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.PosixFileAttributeView
 import java.nio.file.attribute.PosixFilePermission
+import java.security.DigestInputStream
+import java.security.DigestOutputStream
+import java.security.MessageDigest
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -69,6 +76,7 @@ internal class InstallationStore(
     private val extensionsDir: Path
     private val tmpDir: Path
     private val trashDir: Path
+    private var restoreRecoveryRequired = false
 
     init {
         val candidate = root.toAbsolutePath().normalize()
@@ -108,6 +116,7 @@ internal class InstallationStore(
         grantedPermissions: Set<String> = emptySet(),
         updateId: String? = null,
     ): InstalledExtension = synchronized(lock) {
+        ensureStoreAvailable()
         val targetId = updateId?.let(InstallPaths::requireExtensionId)
         val prepared = stageZip(input, InstallSource.ZIP)
         installPreparedLocked(prepared, grantedPermissions, targetId)
@@ -126,6 +135,7 @@ internal class InstallationStore(
         grantedPermissions: Set<String> = emptySet(),
         updateId: String? = null,
     ): InstalledExtension = synchronized(lock) {
+        ensureStoreAvailable()
         val targetId = updateId?.let(InstallPaths::requireExtensionId)
         val prepared = stageUnpacked(directory, InstallSource.UNPACKED)
         installPreparedLocked(prepared, grantedPermissions, targetId)
@@ -256,6 +266,7 @@ internal class InstallationStore(
 
     fun installPrepared(prepared: Prepared, grants: Set<String>, updateId: String?): InstalledExtension =
         synchronized(lock) {
+            ensureStoreAvailable()
             require(prepared.owner === this)
             installPreparedLocked(prepared, grants, updateId?.let(InstallPaths::requireExtensionId))
         }
@@ -286,6 +297,7 @@ internal class InstallationStore(
 
     /** Project one revision at a time, so a metadata-only caller need not hold all snapshots. */
     fun <T> summarize(transform: (InstalledExtension) -> T): List<T> = synchronized(lock) {
+        ensureStoreAvailable()
         val result = mutableListOf<Pair<String, T>>()
         val stream = try {
             Files.newDirectoryStream(extensionsDir)
@@ -314,7 +326,55 @@ internal class InstallationStore(
         result.sortedBy { it.first }.map { it.second }
     }
 
+    /**
+     * Writes a bounded private backup of every active installation to a
+     * caller-owned stream. The archive contains state metadata and the exact
+     * immutable snapshot bytes, but no UI preferences, browser data or extension
+     * storage partitions. A SHA-256 trailer detects accidental archive damage;
+     * it is not an authenticity proof.
+     *
+     * A restore treats the archive as untrusted. It preserves installation IDs
+     * and snapshots, but disables every extension, clears grants, and removes
+     * signed-source claims because this store does not retain the CRX proof needed
+     * to re-verify publisher signatures from a backup.
+     */
+    fun backupTo(output: OutputStream) = synchronized(lock) {
+        ensureStoreAvailable()
+        writeBackup(collectBackupEntries(), output)
+    }
+
+    /**
+     * Restores a complete backup only into a fresh store whose `extensions`
+     * directory is empty. All entries are staged and validated before the first
+     * atomic move; a restore marker lets startup roll back an interrupted
+     * multi-installation commit. The caller-owned input stream is
+     * not closed.
+     */
+    fun restoreFrom(input: InputStream): List<InstalledExtension> = synchronized(lock) {
+        ensureStoreAvailable()
+        requireEmptyRestoreTarget()
+        SnapshotWriter.checkDisk(tmpDir, limits.minFreeDiskBytes)
+        val transactionDirectory = try {
+            Files.createTempDirectory(tmpDir, "restore-")
+        } catch (exception: IOException) {
+            throw InstallException(InstallFailure.IO, "cannot allocate restore staging directory", exception)
+        }
+        try {
+            val entries = readBackup(input, transactionDirectory)
+            if (entries.isEmpty()) return@synchronized emptyList()
+            requireEmptyRestoreTarget()
+            commitRestored(entries)
+        } catch (exception: InstallException) {
+            throw exception
+        } catch (exception: IOException) {
+            throw InstallException(InstallFailure.IO, "cannot restore installation backup", exception)
+        } finally {
+            runCatching { deleteTree(transactionDirectory) }
+        }
+    }
+
     fun get(id: String): InstalledExtension = synchronized(lock) {
+        ensureStoreAvailable()
         val extensionId = InstallPaths.requireExtensionId(id)
         requireLoad(extensionId, extensionDirectory(extensionId))
     }
@@ -368,6 +428,7 @@ internal class InstallationStore(
 
     /** Removes an installation. The id must currently exist. */
     fun uninstall(id: String) = synchronized(lock) {
+        ensureStoreAvailable()
         val extensionId = InstallPaths.requireExtensionId(id)
         val directory = extensionDirectory(extensionId)
         if (!isExtensionDirectory(directory)) {
@@ -390,7 +451,560 @@ internal class InstallationStore(
         runCatching { deleteTree(target) }
     }
 
-    private fun parsePayload(resources: ResourceSnapshot): InstallSupport.ParsedManifest {
+    private data class BackupEntry(
+        val extensionId: String,
+        val stateBytes: ByteArray,
+        val snapshotPath: Path,
+        val snapshotSize: Long,
+        val snapshotSha256: ByteArray,
+    )
+
+    private data class RestoreEntry(
+        val extensionId: String,
+        val stagedDirectory: Path,
+    )
+
+    private fun collectBackupEntries(): List<BackupEntry> {
+        val result = mutableListOf<BackupEntry>()
+        var snapshotTotal = 0L
+        try {
+            Files.newDirectoryStream(extensionsDir).use { directories ->
+                for (directory in directories) {
+                    val id = directory.fileName?.toString()
+                        ?: throw corruptState("installation directory has no name")
+                    if (!InstallPaths.isExtensionId(id) || !isExtensionDirectory(directory)) {
+                        throw corruptState("installation store contains an unexpected entry")
+                    }
+                    if (result.size >= limits.maxBackupInstallations) {
+                        throw InstallException(
+                            InstallFailure.LIMIT_EXCEEDED,
+                            "store exceeds the ${limits.maxBackupInstallations} installation backup limit",
+                        )
+                    }
+                    val installed = requireLoad(id, directory)
+                    val stateBytes = readBoundedFile(
+                        directory.resolve(STATE_FILE),
+                        limits.maxStateBytes.toLong(),
+                        InstallFailure.CORRUPT_STATE,
+                    )
+                    val storedState = parseState(
+                        InstallSupport.decodeUtf8(stateBytes, InstallFailure.CORRUPT_STATE, "state.json"),
+                        id,
+                    )
+                    val parsed = parsePayload(
+                        installed.resources,
+                        allowLegacyFallback = installed.resources.legacyFormat ||
+                            storedState.storedSchema == LEGACY_STATE_SCHEMA,
+                    )
+                    validateContentScripts(installed.resources, parsed)
+                    for (path in installed.resources.paths()) installed.resources.read(path)
+
+                    val snapshot = directory.resolve(installed.snapshotName)
+                    if (Files.isSymbolicLink(snapshot)) {
+                        throw corruptState("installation snapshot must not be a symbolic link")
+                    }
+                    val attributes = Files.readAttributes(
+                        snapshot,
+                        BasicFileAttributes::class.java,
+                        LinkOption.NOFOLLOW_LINKS,
+                    )
+                    val snapshotSize = attributes.size()
+                    if (!attributes.isRegularFile || snapshotSize <= 0L ||
+                        snapshotSize > maxOf(limits.maxSnapshotBytes, limits.maxLegacySnapshotBytes)
+                    ) {
+                        throw corruptState("installation snapshot size is invalid")
+                    }
+                    if (snapshotSize > limits.maxStoreBytes - snapshotTotal) {
+                        throw InstallException(
+                            InstallFailure.STORE_QUOTA_EXCEEDED,
+                            "active installation snapshots exceed the store capacity",
+                        )
+                    }
+                    snapshotTotal += snapshotSize
+                    val snapshotHash = digestFile(snapshot, snapshotSize)
+                    result += BackupEntry(id, stateBytes, snapshot, snapshotSize, snapshotHash)
+                }
+            }
+        } catch (exception: InstallException) {
+            throw exception
+        } catch (exception: IOException) {
+            throw InstallException(InstallFailure.IO, "cannot inspect installation store for backup", exception)
+        }
+        return result.sortedBy { it.extensionId }
+    }
+
+    private fun writeBackup(entries: List<BackupEntry>, output: OutputStream) {
+        var encodedSize = BACKUP_HEADER_BYTES + BACKUP_TRAILER_BYTES.toLong()
+        for (entry in entries) {
+            encodedSize = addLimited(
+                encodedSize,
+                BACKUP_RECORD_HEADER_BYTES + entry.stateBytes.size.toLong() + entry.snapshotSize,
+                limits.maxBackupBytes,
+                "backup exceeds the ${limits.maxBackupBytes} byte limit",
+            )
+        }
+        if (encodedSize > limits.maxBackupBytes) {
+            throw InstallException(InstallFailure.LIMIT_EXCEEDED, "backup exceeds the configured size limit")
+        }
+
+        val archiveDigest = MessageDigest.getInstance("SHA-256")
+        val bounded = BoundedOutputStream(NonClosingOutputStream(output), limits.maxBackupBytes)
+        val digestOutput = DigestOutputStream(bounded, archiveDigest)
+        val data = DataOutputStream(digestOutput)
+        try {
+            data.write(BACKUP_MAGIC)
+            data.writeInt(BACKUP_VERSION)
+            data.writeInt(entries.size)
+            for (entry in entries) {
+                data.write(entry.extensionId.toByteArray(Charsets.US_ASCII))
+                data.writeInt(entry.stateBytes.size)
+                data.write(entry.stateBytes)
+                data.writeLong(entry.snapshotSize)
+                data.write(entry.snapshotSha256)
+                copySnapshotToBackup(entry, data)
+            }
+            data.flush()
+            digestOutput.on(false)
+            data.write(archiveDigest.digest())
+            data.flush()
+        } catch (exception: InstallException) {
+            throw exception
+        } catch (exception: IOException) {
+            throw InstallException(InstallFailure.IO, "cannot write installation backup", exception)
+        }
+    }
+
+    private fun copySnapshotToBackup(entry: BackupEntry, output: OutputStream) {
+        val digest = MessageDigest.getInstance("SHA-256")
+        var copied = 0L
+        Files.newInputStream(
+            entry.snapshotPath,
+            StandardOpenOption.READ,
+            LinkOption.NOFOLLOW_LINKS,
+        ).use { input ->
+            val buffer = ByteArray(COPY_BUFFER_BYTES)
+            while (copied < entry.snapshotSize) {
+                val read = input.read(buffer, 0, minOf(buffer.size.toLong(), entry.snapshotSize - copied).toInt())
+                if (read < 0) throw corruptState("installation snapshot changed during backup")
+                if (read == 0) continue
+                digest.update(buffer, 0, read)
+                output.write(buffer, 0, read)
+                copied += read
+            }
+            if (input.read() != -1) throw corruptState("installation snapshot grew during backup")
+        }
+        if (copied != entry.snapshotSize || !MessageDigest.isEqual(digest.digest(), entry.snapshotSha256)) {
+            throw corruptState("installation snapshot changed during backup")
+        }
+    }
+
+    private fun readBackup(input: InputStream, transactionDirectory: Path): List<RestoreEntry> {
+        val archiveDigest = MessageDigest.getInstance("SHA-256")
+        val bounded = BoundedCountingInputStream(
+            NonClosingInputStream(input),
+            limits.maxBackupBytes,
+            "installation backup",
+        )
+        val digestInput = DigestInputStream(bounded, archiveDigest)
+        val data = DataInputStream(digestInput)
+        try {
+            val magic = ByteArray(BACKUP_MAGIC.size)
+            data.readFully(magic)
+            if (!magic.contentEquals(BACKUP_MAGIC) || data.readInt() != BACKUP_VERSION) {
+                throw invalidBackup("backup header or version is invalid")
+            }
+            val count = data.readInt()
+            if (count < 0) throw invalidBackup("backup installation count is invalid")
+            if (count > limits.maxBackupInstallations) {
+                throw InstallException(
+                    InstallFailure.LIMIT_EXCEEDED,
+                    "backup exceeds the ${limits.maxBackupInstallations} installation limit",
+                )
+            }
+
+            val result = ArrayList<RestoreEntry>(count)
+            var previousId: String? = null
+            var snapshotTotal = 0L
+            repeat(count) {
+                val idBytes = ByteArray(EXTENSION_ID_BYTES)
+                data.readFully(idBytes)
+                val id = InstallSupport.decodeUtf8(idBytes, InstallFailure.INVALID_ARCHIVE, "backup extension id")
+                if (!InstallPaths.isExtensionId(id) || (previousId != null && id <= previousId!!)) {
+                    throw invalidBackup("backup extension ids are invalid, duplicated or unsorted")
+                }
+                previousId = id
+
+                val stateLength = data.readInt()
+                if (stateLength !in 1..limits.maxStateBytes) {
+                    throw invalidBackup("backup state length is invalid")
+                }
+                val stateBytes = ByteArray(stateLength)
+                data.readFully(stateBytes)
+                val originalState = try {
+                    parseState(
+                        InstallSupport.decodeUtf8(stateBytes, InstallFailure.INVALID_ARCHIVE, "backup state"),
+                        id,
+                    )
+                } catch (exception: InstallException) {
+                    if (exception.failure == InstallFailure.CORRUPT_STATE) {
+                        throw invalidBackup("backup state is invalid", exception)
+                    }
+                    throw exception
+                }
+
+                val snapshotSize = data.readLong()
+                val snapshotLimit = maxOf(limits.maxSnapshotBytes, limits.maxLegacySnapshotBytes)
+                if (snapshotSize <= 0L || snapshotSize > snapshotLimit) {
+                    throw invalidBackup("backup snapshot size is invalid")
+                }
+                snapshotTotal = addLimited(
+                    snapshotTotal,
+                    snapshotSize,
+                    limits.maxStoreBytes,
+                    "backup snapshots exceed the ${limits.maxStoreBytes} byte store capacity",
+                )
+                val expectedSnapshotHash = ByteArray(SHA256_BYTES)
+                data.readFully(expectedSnapshotHash)
+
+                val stagedDirectory = transactionDirectory.resolve(id)
+                Files.createDirectory(stagedDirectory)
+                val snapshotPath = stagedDirectory.resolve(originalState.snapshot)
+                val actualSnapshotHash = writeBackupSnapshot(data, snapshotPath, snapshotSize)
+                if (!MessageDigest.isEqual(expectedSnapshotHash, actualSnapshotHash)) {
+                    throw invalidBackup("backup snapshot checksum does not match")
+                }
+                validateAndSanitizeRestoredState(id, stagedDirectory, originalState)
+                result += RestoreEntry(id, stagedDirectory)
+            }
+
+            digestInput.on(false)
+            val expectedArchiveHash = ByteArray(SHA256_BYTES)
+            data.readFully(expectedArchiveHash)
+            if (!MessageDigest.isEqual(expectedArchiveHash, archiveDigest.digest())) {
+                throw invalidBackup("backup checksum does not match")
+            }
+            if (data.read() != -1) throw invalidBackup("backup has trailing data")
+            return result
+        } catch (exception: EOFException) {
+            throw invalidBackup("backup is truncated", exception)
+        } catch (exception: InstallException) {
+            throw exception
+        } catch (exception: IOException) {
+            throw InstallException(InstallFailure.IO, "cannot read installation backup", exception)
+        }
+    }
+
+    private fun writeBackupSnapshot(
+        input: InputStream,
+        destination: Path,
+        size: Long,
+    ): ByteArray {
+        val digest = MessageDigest.getInstance("SHA-256")
+        var remaining = size
+        var bytesSinceDiskCheck = 0L
+        try {
+            FileChannel.open(
+                destination,
+                StandardOpenOption.CREATE_NEW,
+                StandardOpenOption.WRITE,
+                LinkOption.NOFOLLOW_LINKS,
+            ).use { channel ->
+                val bytes = ByteArray(COPY_BUFFER_BYTES)
+                while (remaining > 0L) {
+                    val read = input.read(bytes, 0, minOf(bytes.size.toLong(), remaining).toInt())
+                    if (read < 0) throw invalidBackup("backup snapshot is truncated")
+                    if (read == 0) continue
+                    digest.update(bytes, 0, read)
+                    val buffer = ByteBuffer.wrap(bytes, 0, read)
+                    while (buffer.hasRemaining()) channel.write(buffer)
+                    remaining -= read
+                    bytesSinceDiskCheck += read
+                    if (bytesSinceDiskCheck >= DISK_CHECK_INTERVAL_BYTES) {
+                        bytesSinceDiskCheck = 0L
+                        SnapshotWriter.checkDisk(tmpDir, limits.minFreeDiskBytes)
+                    }
+                }
+                channel.force(true)
+            }
+        } catch (exception: InstallException) {
+            throw exception
+        } catch (exception: IOException) {
+            throw InstallException(InstallFailure.IO, "cannot stage backup snapshot", exception)
+        }
+        return digest.digest()
+    }
+
+    private fun validateAndSanitizeRestoredState(
+        id: String,
+        stagedDirectory: Path,
+        archivedState: StoredState,
+    ) {
+        val snapshotPath = stagedDirectory.resolve(archivedState.snapshot)
+        val resources = try {
+            SealedSnapshot.open(snapshotPath, limits)
+        } catch (exception: InstallException) {
+            if (exception.failure == InstallFailure.LIMIT_EXCEEDED) throw exception
+            throw invalidBackup("backup snapshot structure is invalid", exception)
+        }
+        val parsed = try {
+            parsePayload(
+                resources,
+                allowLegacyFallback = resources.legacyFormat ||
+                    archivedState.storedSchema == LEGACY_STATE_SCHEMA,
+            )
+        } catch (exception: InstallException) {
+            if (exception.failure == InstallFailure.LIMIT_EXCEEDED) throw exception
+            if (exception.failure == InstallFailure.MISSING_MANIFEST ||
+                exception.failure == InstallFailure.MANIFEST_REJECTED
+            ) throw exception
+            throw invalidBackup("backup manifest is invalid", exception)
+        }
+        val keyBytes = try {
+            InstallSupport.validateKey(parsed.manifest.key, limits)
+        } catch (exception: InstallException) {
+            throw invalidBackup("backup manifest key is invalid", exception)
+        }
+        val manifestFingerprint = InstallSupport.fingerprint(keyBytes)
+        if (keyBytes != null && InstallSupport.deriveExtensionId(keyBytes) != id) {
+            throw invalidBackup("backup manifest key does not derive its extension id")
+        }
+        if (archivedState.source.isSigned) {
+            val signerFingerprint = archivedState.keyFingerprint
+                ?: throw invalidBackup("backup signed identity is missing")
+            if (keyBytes != null && manifestFingerprint != signerFingerprint) {
+                throw invalidBackup("backup manifest key does not match its signed identity")
+            }
+            if (keyBytes == null && extensionIdFromFingerprint(signerFingerprint) != id) {
+                throw invalidBackup("backup signed identity does not derive its extension id")
+            }
+        } else if (manifestFingerprint != archivedState.keyFingerprint) {
+            throw invalidBackup("backup manifest key does not match its state")
+        }
+        try {
+            InstallSupport.validatePermissions(parsed.manifest.permissions, archivedState.grantedPermissions)
+            validateContentScripts(resources, parsed)
+            for (path in resources.paths()) resources.read(path)
+        } catch (exception: InstallException) {
+            if (exception.failure == InstallFailure.LIMIT_EXCEEDED) throw exception
+            throw invalidBackup("backup payload integrity or grants are invalid", exception)
+        }
+
+        // The archive is not signed. Keep only the identity and executable bytes;
+        // never turn archived enablement, grants or CRX provenance into authority.
+        val restoredSource = if (archivedState.source.isSigned) InstallSource.ZIP else archivedState.source
+        val generation = if (archivedState.enabled || archivedState.grantedPermissions.isNotEmpty()) {
+            incrementGeneration(archivedState.generation)
+        } else {
+            archivedState.generation
+        }
+        writeState(
+            stagedDirectory,
+            StoredState(
+                extensionId = id,
+                installationId = archivedState.installationId,
+                generation = generation,
+                enabled = false,
+                grantedPermissions = emptySet(),
+                snapshot = archivedState.snapshot,
+                keyFingerprint = manifestFingerprint,
+                source = restoredSource,
+                verifiedRelease = null,
+            ),
+        )
+        try {
+            loadDirectory(id, stagedDirectory)
+        } catch (exception: InstallException) {
+            throw invalidBackup("restored installation state is invalid", exception)
+        }
+    }
+
+    private fun commitRestored(entries: List<RestoreEntry>): List<InstalledExtension> {
+        val marker = beginRestoreTransaction()
+        val committedIds = mutableListOf<String>()
+        try {
+            for (entry in entries) {
+                val target = extensionDirectory(entry.extensionId)
+                if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+                    throw InstallException(
+                        InstallFailure.ALREADY_INSTALLED,
+                        "restore destination changed before commit",
+                    )
+                }
+                atomicMove(entry.stagedDirectory, target, replace = false)
+                committedIds += entry.extensionId
+            }
+            val restored = entries.map { entry ->
+                requireLoad(entry.extensionId, extensionDirectory(entry.extensionId))
+            }
+            Files.delete(marker)
+            restoreRecoveryRequired = false
+            return restored.sortedBy { it.id }
+        } catch (failure: Throwable) {
+            var rollbackFailed = false
+            for (id in committedIds.asReversed()) {
+                try {
+                    deleteTree(extensionDirectory(id))
+                } catch (_: IOException) {
+                    rollbackFailed = true
+                }
+            }
+            if (!rollbackFailed) {
+                try {
+                    Files.deleteIfExists(marker)
+                    restoreRecoveryRequired = false
+                } catch (_: IOException) {
+                    rollbackFailed = true
+                }
+            }
+            if (rollbackFailed) restoreRecoveryRequired = true
+            when (failure) {
+                is InstallException -> throw failure
+                is IOException -> throw InstallException(InstallFailure.IO, "cannot commit store restore", failure)
+                else -> throw failure
+            }
+        }
+    }
+
+    private fun beginRestoreTransaction(): Path {
+        val marker = root.resolve(RESTORE_MARKER_FILE)
+        if (Files.exists(marker, LinkOption.NOFOLLOW_LINKS)) {
+            restoreRecoveryRequired = true
+            throw InstallException(InstallFailure.STORE_UNAVAILABLE, "an earlier restore needs recovery")
+        }
+        val temporary = try {
+            Files.createTempFile(tmpDir, "restore-marker-", ".tmp")
+        } catch (exception: IOException) {
+            throw InstallException(InstallFailure.IO, "cannot prepare restore transaction marker", exception)
+        }
+        try {
+            FileChannel.open(
+                temporary,
+                StandardOpenOption.WRITE,
+                StandardOpenOption.TRUNCATE_EXISTING,
+                LinkOption.NOFOLLOW_LINKS,
+            ).use { channel ->
+                val bytes = RESTORE_MARKER_CONTENT.toByteArray(Charsets.UTF_8)
+                val buffer = ByteBuffer.wrap(bytes)
+                while (buffer.hasRemaining()) channel.write(buffer)
+                channel.force(true)
+            }
+            atomicMove(temporary, marker, replace = false)
+            restoreRecoveryRequired = true
+            return marker
+        } catch (exception: IOException) {
+            throw InstallException(InstallFailure.IO, "cannot begin restore transaction", exception)
+        } finally {
+            runCatching { Files.deleteIfExists(temporary) }
+        }
+    }
+
+    private fun requireEmptyRestoreTarget() {
+        try {
+            Files.newDirectoryStream(extensionsDir).use { entries ->
+                if (entries.iterator().hasNext()) {
+                    throw InstallException(
+                        InstallFailure.ALREADY_INSTALLED,
+                        "restore requires a fresh destination installation store",
+                    )
+                }
+            }
+        } catch (exception: InstallException) {
+            throw exception
+        } catch (exception: IOException) {
+            throw InstallException(InstallFailure.IO, "cannot inspect restore destination", exception)
+        }
+    }
+
+    private fun ensureStoreAvailable() {
+        if (restoreRecoveryRequired ||
+            Files.exists(root.resolve(RESTORE_MARKER_FILE), LinkOption.NOFOLLOW_LINKS)
+        ) {
+            restoreRecoveryRequired = true
+            throw InstallException(
+                InstallFailure.STORE_UNAVAILABLE,
+                "installation store requires interrupted-restore recovery",
+            )
+        }
+    }
+
+    private fun digestFile(path: Path, expectedSize: Long): ByteArray {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val counted = BoundedCountingInputStream(
+            Files.newInputStream(path, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS),
+            expectedSize,
+            "installation snapshot",
+        )
+        try {
+            DigestInputStream(counted, digest).use { input ->
+                val buffer = ByteArray(COPY_BUFFER_BYTES)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                }
+            }
+        } catch (exception: InstallException) {
+            throw exception
+        } catch (exception: IOException) {
+            throw InstallException(InstallFailure.IO, "cannot read installation snapshot for backup", exception)
+        }
+        if (counted.bytesRead != expectedSize) throw corruptState("installation snapshot changed during backup")
+        return digest.digest()
+    }
+
+    private fun addLimited(current: Long, additional: Long, maximum: Long, message: String): Long {
+        if (additional < 0L || current > maximum - additional) {
+            throw InstallException(InstallFailure.LIMIT_EXCEEDED, message)
+        }
+        return current + additional
+    }
+
+    private fun extensionIdFromFingerprint(fingerprint: String): String? {
+        if (!InstallPaths.isKeyFingerprint(fingerprint)) return null
+        return fingerprint.take(32).map { 'a' + it.digitToInt(16) }.joinToString("")
+    }
+
+    private fun invalidBackup(message: String, cause: Throwable? = null): InstallException =
+        InstallException(InstallFailure.INVALID_ARCHIVE, message, cause)
+
+    private class NonClosingOutputStream(private val delegate: OutputStream) : OutputStream() {
+        override fun write(value: Int) = delegate.write(value)
+        override fun write(buffer: ByteArray, offset: Int, length: Int) = delegate.write(buffer, offset, length)
+        override fun flush() = delegate.flush()
+        override fun close() = flush()
+    }
+
+    private class BoundedOutputStream(
+        private val delegate: OutputStream,
+        private val maximum: Long,
+    ) : OutputStream() {
+        private var written = 0L
+
+        override fun write(value: Int) {
+            reserve(1)
+            delegate.write(value)
+        }
+
+        override fun write(buffer: ByteArray, offset: Int, length: Int) {
+            if (offset < 0 || length < 0 || length > buffer.size - offset) throw IndexOutOfBoundsException()
+            reserve(length.toLong())
+            delegate.write(buffer, offset, length)
+        }
+
+        override fun flush() = delegate.flush()
+        override fun close() = flush()
+
+        private fun reserve(length: Long) {
+            if (length < 0L || written > maximum - length) {
+                throw InstallException(InstallFailure.LIMIT_EXCEEDED, "backup exceeds the configured size limit")
+            }
+            written += length
+        }
+    }
+
+    private fun parsePayload(
+        resources: ResourceSnapshot,
+        allowLegacyFallback: Boolean = false,
+    ): InstallSupport.ParsedManifest {
         val manifestBytes = resources.readBounded(MANIFEST_FILE, limits.maxManifestBytes.toLong())
         if (manifestBytes == null) {
             if (resources.contains(MANIFEST_FILE)) {
@@ -404,7 +1018,11 @@ internal class InstallationStore(
                 "payload does not contain manifest.json at its root",
             )
         }
-        return InstallSupport.parseManifest(manifestBytes, limits)
+        return InstallSupport.parseManifest(
+            manifestBytes,
+            limits,
+            allowLegacyFallback = allowLegacyFallback,
+        )
     }
 
     /**
@@ -1014,9 +1632,33 @@ internal class InstallationStore(
     }
 
     private fun recover() {
+        recoverRestoreTransaction()
         cleanDirectory(tmpDir)
         cleanDirectory(trashDir)
         recoverIncompleteInstalls()
+    }
+
+    /**
+     * Restore is allowed only on an empty destination. If the process stopped
+     * after the first directory move, removing all children here returns it to
+     * that same empty state before ordinary startup recovery continues.
+     */
+    private fun recoverRestoreTransaction() {
+        val marker = root.resolve(RESTORE_MARKER_FILE)
+        if (!Files.exists(marker, LinkOption.NOFOLLOW_LINKS)) return
+        val expected = RESTORE_MARKER_CONTENT.toByteArray(Charsets.UTF_8)
+        val actual = readBoundedFile(marker, expected.size.toLong(), InstallFailure.INVALID_ROOT)
+        if (!actual.contentEquals(expected)) {
+            throw InstallException(InstallFailure.INVALID_ROOT, "restore transaction marker is invalid")
+        }
+        try {
+            Files.newDirectoryStream(extensionsDir).use { entries ->
+                for (entry in entries) deleteTree(entry)
+            }
+            Files.delete(marker)
+        } catch (exception: IOException) {
+            throw InstallException(InstallFailure.IO, "cannot roll back interrupted store restore", exception)
+        }
     }
 
     /**
@@ -1344,6 +1986,17 @@ internal class InstallationStore(
         const val MARKER_CONTENT = "CEM-INSTALL-STORE 1\n"
         const val STATE_FILE = "state.json"
         const val MANIFEST_FILE = "manifest.json"
+        const val RESTORE_MARKER_FILE = ".cem-install-restore-transaction"
+        const val RESTORE_MARKER_CONTENT = "CEM-INSTALL-RESTORE 1\n"
+        const val BACKUP_VERSION = 1
+        const val EXTENSION_ID_BYTES = 32
+        const val SHA256_BYTES = 32
+        const val BACKUP_TRAILER_BYTES = 32
+        const val BACKUP_HEADER_BYTES = 16L
+        const val BACKUP_RECORD_HEADER_BYTES = 76L
+        const val COPY_BUFFER_BYTES = 64 * 1024
+        const val DISK_CHECK_INTERVAL_BYTES = 8L * 1024 * 1024
+        val BACKUP_MAGIC = "CEMBACK1".toByteArray(Charsets.US_ASCII)
 
         val STORE_JSON = Json {
             isLenient = false

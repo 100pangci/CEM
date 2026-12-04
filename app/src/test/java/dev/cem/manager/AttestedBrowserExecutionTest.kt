@@ -3,6 +3,7 @@ package dev.cem.manager
 import dev.cem.contract.CapabilityEvidence
 import dev.cem.contract.CapabilityRecord
 import dev.cem.contract.CapabilityRegistry
+import dev.cem.contract.CapabilityRequirement
 import dev.cem.contract.CapabilityStatus
 import dev.cem.contract.ExtensionInstallation
 import dev.cem.contract.HostBuildIdentity
@@ -188,24 +189,41 @@ class AttestedBrowserExecutionTest {
         assertNull(adapter.phase(handle, RunAt.DOCUMENT_IDLE))
     }
 
+    @Test
+    fun verifiedTopLevelSingleWorldDoesNotRequireNestedFramesOrMultipleWorlds() =
+        fixture(nestedFrames = false) { source, adapter, install ->
+            val main = source.frame(1)
+            val child = source.frame(1, child = true)
+            source.commit(child)
+            assertNull(adapter.open(child))
+            val sender = source.context(source.commit(main), install)
+            val document = requireNotNull(adapter.open(main))
+            val realm = requireNotNull(adapter.bind(document, adapter.endpoint(document)))
+            assertEquals("{\"value\":{}}", adapter.dispatch(realm, sender, STORAGE)?.wire)
+        }
+
     private fun AttestedBrowserExecution.endpoint(document: AttestedBrowserExecution.Document): String =
         requireNotNull(phase(document, RunAt.DOCUMENT_IDLE)).batches.single().endpoint
 
-    private fun fixture(action: (FakeSource, AttestedBrowserExecution, InstallationRef) -> Unit) =
-        runtimeFixture { runtime, install ->
+    private fun fixture(
+        nestedFrames: Boolean = true,
+        action: (FakeSource, AttestedBrowserExecution, InstallationRef) -> Unit,
+    ) = runtimeFixture { runtime, install ->
             val source = FakeSource()
             val build = HostBuildIdentity("fixture.browser", "1", 1, "a".repeat(64), "fixture")
-            val scenarios = AttestedBrowserExecution.IDENTITY_REQUIREMENTS.associate { it.capability to it.scenario } + mapOf(
-                HostCapability.DOCUMENT_IDLE to "content_script.document_idle",
-                HostCapability.DOCUMENT_START to "content_script.document_start",
+            val requirements = AttestedBrowserExecution.IDENTITY_REQUIREMENTS + listOfNotNull(
+                AttestedBrowserExecution.NESTED_FRAME_REQUIREMENT.takeIf { nestedFrames },
+                CapabilityRequirement(HostCapability.DOCUMENT_IDLE, "content_script.document_idle"),
+                CapabilityRequirement(HostCapability.DOCUMENT_START, "content_script.document_start"),
             )
-            val verifiedFixture = CapabilityRegistry.from(scenarios.mapValues { (_, scope) ->
+            val scenarios = requirements.groupBy({ it.capability }, { it.scenario })
+            val verifiedFixture = CapabilityRegistry.from(scenarios.mapValues { (_, scopes) ->
                 CapabilityRecord(
                     implementation = CapabilityStatus.VERIFIED,
                     host = CapabilityStatus.VERIFIED,
                     adaptedBuild = build,
-                    scenarios = setOf(scope),
-                    evidence = listOf(CapabilityEvidence(build, scope, "in-process fake source")),
+                    scenarios = scopes.toSet(),
+                    evidence = scopes.map { CapabilityEvidence(build, it, "in-process fake source") },
                 )
             }, build)
             AttestedBrowserExecution(runtime, source, verifiedFixture).use { adapter -> action(source, adapter, install) }

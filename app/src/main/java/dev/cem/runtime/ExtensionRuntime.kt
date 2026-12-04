@@ -197,6 +197,12 @@ internal class ExtensionRuntime(
         return replace(registry.installUnpacked(directory, permissions, updateId))
     }
 
+    @Synchronized
+    fun restoreInstallations(input: InputStream): List<InstalledExtension> {
+        check(!closed)
+        return registry.restoreFrom(input).map(::replace)
+    }
+
     fun registeredApiMethods(): Set<String> = dispatcher.registeredMethods()
 
     /** Commit precisely the package already previewed by the management owner. */
@@ -632,7 +638,7 @@ internal class ExtensionRuntime(
     override fun describe(request: dev.cem.runtime.worker.WorkerLaunch): String {
         val caller = workerApiCaller(request) ?: return ""
         val methods = dispatcher.registeredMethods(caller).filter { it in WORKER_API_METHODS }
-        val delivered = if ("storage.local.get" in methods) setOf("storage.onChanged") else emptySet()
+        val delivered = if (methods.any { it.startsWith("storage.") }) setOf("storage.onChanged") else emptySet()
         return dev.cem.runtime.api.JavaScriptApiSurface.describe(methods, delivered).toString()
     }
 
@@ -667,9 +673,12 @@ internal class ExtensionRuntime(
                     it.permissions.installation == request.installation &&
                     it.workerEntryPoint == request.entryPoint
             } ?: return null
+        // A ProfileKey must resolve to one host-verified persistent profile partition. Fail
+        // closed if runtime state is inconsistent instead of borrowing another profile's first ID.
         val profileId = sessionProfiles.values.asSequence()
             .mapNotNull { it[request.profile] }
-            .firstOrNull() ?: return null
+            .distinct()
+            .singleOrNull() ?: return null
         val scope = ExecutionScope(
             session = TransportSessionId("worker-api:${request.installation.installation.installationId}"),
             profile = request.profile,
@@ -1209,6 +1218,9 @@ internal class ExtensionRuntime(
             "runtime.getPlatformInfo",
             "storage.local.get", "storage.local.getKeys", "storage.local.getBytesInUse",
             "storage.local.set", "storage.local.remove", "storage.local.clear",
+            "storage.session.get", "storage.session.getKeys", "storage.session.getBytesInUse",
+            "storage.session.set", "storage.session.remove", "storage.session.clear",
+            "storage.session.setAccessLevel",
         )
         fun failure(code: String) = ApiReply(buildJsonObject { put("error", code) })
         fun success(value: JsonElement = JsonNull) = ApiReply(buildJsonObject { put("value", value) })

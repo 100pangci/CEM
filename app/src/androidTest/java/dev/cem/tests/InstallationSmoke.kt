@@ -63,6 +63,7 @@ class InstallationSmoke : Instrumentation() {
             checkLocalInstall()
             log.appendLine("localSignedCrxPreviewCommitReloadTamper=PASSED")
             log.appendLine("localSignedCrxLocalizedDisplay=PASSED")
+            log.appendLine("installationBackupRestoreAndAuthorityDowngrade=PASSED")
             WorkerSmoke.run(targetContext.cacheDir.toPath())
             log.appendLine("quickJsRuntimeSnapshotModuleAndEvent=PASSED")
             WorkerSmoke.runIsolatedProcess(targetContext)
@@ -109,6 +110,25 @@ class InstallationSmoke : Instrumentation() {
             archive[archive.lastIndex] = (archive.last().toInt() xor 1).toByte()
             check(runCatching { store.prepareCrx(archive.inputStream()) }.exceptionOrNull() is InstallException)
             check(store.get(id).identity == installed.identity)
+
+            store.setEnabled(id, true)
+            val bytes = ByteArrayOutputStream().also(store::backupTo).toByteArray()
+            val restoreRoot = Files.createTempDirectory(targetContext.cacheDir.toPath(), "cem-restore-smoke-")
+            try {
+                val destination = InstallationStore(restoreRoot)
+                val damagedBackup = bytes.copyOf().also { it[it.lastIndex] = (it.last().toInt() xor 1).toByte() }
+                check(runCatching { destination.restoreFrom(damagedBackup.inputStream()) }.exceptionOrNull() is InstallException)
+                check(destination.list().isEmpty())
+                val restored = destination.restoreFrom(bytes.inputStream()).single()
+                val afterReopen = InstallationStore(restoreRoot).get(id)
+                check(restored.identity == installed.identity && afterReopen.identity == installed.identity)
+                check(afterReopen.manifestJson == installed.manifestJson)
+                check(!afterReopen.enabled && afterReopen.grantedPermissions.isEmpty())
+                check(afterReopen.source == InstallSource.ZIP && afterReopen.verifiedRelease == null)
+                check(runCatching { destination.restoreFrom(bytes.inputStream()) }.exceptionOrNull() is InstallException)
+            } finally {
+                check(restoreRoot.toFile().deleteRecursively())
+            }
         } finally {
             check(root.toFile().deleteRecursively())
         }
