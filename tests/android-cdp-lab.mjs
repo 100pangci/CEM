@@ -13,13 +13,15 @@
 // * Consume Runtime events only from the fixture target's flattened session.
 // * Do not restart, force-stop, root, hook or change Chrome settings/data.
 //
-// Usage: node tests/android-cdp-lab.mjs <serial> [--multi-world | --browser-entry | --request-fixture]
+// Usage: node tests/android-cdp-lab.mjs <serial> [--multi-world | --browser-entry | --request-fixture | --extension-webui]
 //   --multi-world also validates two isolated worlds, a MAIN-world replay
 //   negative control and old-context invalidation across reload and navigation.
 //   --browser-entry checks the existing browser endpoint with /json/version and
 //   Browser.getVersion. It does not enumerate, attach to, create or navigate any page.
 //   --request-fixture verifies an exact loopback request in the disposable target
 //   using CDP Fetch. It is transport evidence only; it does not run CEM DNR.
+//   --extension-webui visits only fixed browser-internal pages in a disposable
+//   context, without starting a server, reading extension lists or changing flags.
 
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -30,14 +32,15 @@ const args = process.argv.slice(2);
 const positional = args.filter(arg => !arg.startsWith('--'));
 const options = args.filter(arg => arg.startsWith('--'));
 const SERIAL = positional[0];
+const MODES = ['--multi-world', '--browser-entry', '--request-fixture', '--extension-webui'];
+if (positional.length !== 1 || !SERIAL || options.length > 1 ||
+    options.some(arg => !MODES.includes(arg)) || !/^[\w.:[\]-]+$/.test(SERIAL)) {
+  throw new Error(`Usage: node tests/android-cdp-lab.mjs <serial> [${MODES.join(' | ')}]`);
+}
 const MULTI_WORLD = options.includes('--multi-world');
 const BROWSER_ENTRY = options.includes('--browser-entry');
 const REQUEST_FIXTURE = options.includes('--request-fixture');
-if (positional.length !== 1 || !SERIAL || options.length > 1 ||
-    options.some(arg => !['--multi-world', '--browser-entry', '--request-fixture'].includes(arg)) ||
-    !/^[\w.:[\]-]+$/.test(SERIAL)) {
-  throw new Error('Usage: node tests/android-cdp-lab.mjs <serial> [--multi-world | --browser-entry | --request-fixture]');
-}
+const EXTENSION_WEBUI = options.includes('--extension-webui');
 
 const BINDING = 'cemFixtureBinding';
 const BINDING_PREFIX = 'cem-check-only';
@@ -57,9 +60,17 @@ const withTimeout = (promise, label, ms = TIMEOUT) => Promise.race([
 ]);
 
 function adb(...parts) {
-  return execFileSync('adb', ['-s', SERIAL, ...parts], {
-    encoding: 'utf8', timeout: ADB_TIMEOUT, stdio: ['ignore', 'pipe', 'pipe'],
-  }).replace(/\r/g, '');
+  try {
+    return execFileSync('adb', ['-s', SERIAL, ...parts], {
+      encoding: 'utf8', timeout: ADB_TIMEOUT, stdio: ['ignore', 'pipe', 'pipe'],
+    }).replace(/\r/g, '');
+  } catch (error) {
+    // Keep the owned port for recovery, but never report the serial or raw ADB stderr.
+    const operation = parts[1] === '--remove' ? parts.join(' ')
+      : parts[0] === 'shell' ? `shell ${parts[1]}` : parts[0];
+    const outcome = Number.isInteger(error.status) ? `exit ${error.status}` : error.code ?? 'unknown error';
+    throw new Error(`ADB ${operation} failed (${outcome})`);
+  }
 }
 
 function assignedPort(output, label) {  const lines = output.trim().split(/\r?\n/).filter(Boolean);
@@ -374,12 +385,16 @@ async function runBrowserEntry() {
 
 async function openDisposableTarget() {
   const policy = adb('shell', 'dumpsys', 'window', 'policy');
-  if (/^\s*inputRestricted=true\s*$/m.test(policy)) throw new Error('Device is locked; fixture target was not created');
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  fixtureListening = true;
-  fixturePort = server.address().port;
-  devicePort = reserveReverse(fixturePort);
+  if (!/^[ \t]*inputRestricted=false[ \t]*$/m.test(policy)) {
+    throw new Error('Unable to verify device is unlocked; fixture target was not created');
+  }
+  if (!EXTENSION_WEBUI) {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    fixtureListening = true;
+    fixturePort = server.address().port;
+    devicePort = reserveReverse(fixturePort);
+  }
   const { browserVersion, wsUrl } = await openBrowserEndpoint();
   const context = await send('Target.createBrowserContext', { disposeOnDetach: true });
   browserContextId = context.browserContextId;
@@ -387,6 +402,12 @@ async function openDisposableTarget() {
   const created = await send('Target.createTarget', {
     url: 'about:blank', browserContextId, newWindow: false,
   });
+  if (!created.targetId) throw new Error('Chrome did not supply a fixture target ID');
+  const { targetInfo } = await send('Target.getTargetInfo', { targetId: created.targetId });
+  if (targetInfo?.targetId !== created.targetId || targetInfo?.type !== 'page' ||
+      targetInfo.browserContextId !== browserContextId) {
+    throw new Error('Chrome did not confirm ownership by the disposable context');
+  }
   targetId = created.targetId;
   const attached = await send('Target.attachToTarget', { targetId, flatten: true });
   pageSessionId = attached.sessionId;
@@ -395,13 +416,66 @@ async function openDisposableTarget() {
   return { browserVersion, wsUrl };
 }
 
+async function runExtensionWebUi() {
+  const { browserVersion } = await openDisposableTarget();
+
+  async function inspect(url, readFacts) {
+    const navigation = await send('Page.navigate', { url }, pageSessionId);
+    if (navigation.errorText) {
+      return {
+        status: 'navigation-error',
+        error: /^net::ERR_[A-Z0-9_]+$/.test(navigation.errorText) ? navigation.errorText : null,
+      };
+    }
+    if (!navigation.frameId || !navigation.loaderId) return { status: 'no-new-document' };
+    return await waitFor('internal document commit', async () => {
+      const { frameTree } = await send('Page.getFrameTree', {}, pageSessionId);
+      const frame = frameTree?.frame;
+      if (frame?.id !== navigation.frameId || frame.loaderId !== navigation.loaderId) return undefined;
+      if (frame.url !== url || frame.unreachableUrl) return { status: 'different-document' };
+      // No content, installed-extension lists, or metadata are read. Also check the URL
+      // inside the context so a navigation between the two protocol calls yields nothing.
+      const result = await evaluate(pageSessionId, `location.href === ${JSON.stringify(url)} &&
+        document.readyState === 'complete' ? (${readFacts}) : null`);
+      if (result === null) return undefined;
+      return { status: 'committed', ...result };
+    });
+  }
+
+  // Chrome's registry page renders disabled registrations as text rather than
+  // links. Without a known entry, don't mistake a pending list for a negative.
+  const control = await inspect('chrome://chrome-urls/', `(() => {
+    const root = document.querySelector('chrome-urls-app')?.shadowRoot;
+    const rows = [...(root?.querySelectorAll('li') ?? [])];
+    const find = url => rows.find(row => {
+      const text = row.textContent.trim();
+      return text === url || text === url.slice(0, -1);
+    });
+    if (!find('chrome://chrome-urls/')) return { extensionRegistration: 'unobserved' };
+    const entry = find('chrome://extensions/');
+    const linked = entry?.querySelector('a[href="chrome://extensions/"], a[href="chrome://extensions"]');
+    return { extensionRegistration: !entry ? 'not-listed' : linked ? 'linked' : 'plain-text' };
+  })()`);
+  if (control.status !== 'committed') {
+    throw new Error(`Browser-internal navigation control did not commit: ${control.status}`);
+  }
+  const extensions = await inspect('chrome://extensions/', `{
+    managerElement: Boolean(document.querySelector('extensions-manager')),
+    developerPrivateMethod: typeof globalThis.chrome?.developerPrivate?.getExtensionsInfo === 'function'
+  }`);
+  console.log(JSON.stringify({
+    mode: 'extension-webui',
+    device: { ...deviceProperties, chrome: browserVersion.product },
+    profileScope: 'disposable-off-the-record',
+    control,
+    extensions,
+    regularProfileTested: false,
+    extensionInstallationAttempted: false,
+  }, null, 2));
+}
+
 async function runRequestFixture() {
   const { browserVersion } = await openDisposableTarget();
-  const { targetInfo } = await send('Target.getTargetInfo', { targetId });
-  if (targetInfo?.targetId !== targetId || targetInfo?.type !== 'page' ||
-      targetInfo.browserContextId !== browserContextId) {
-    throw new Error('Browser did not attest the new target belongs to the disposable context');
-  }
   const origin = `http://127.0.0.1:${devicePort}`;
   const roundMs = {};
   let explicitBlocks = 0;
@@ -631,6 +705,7 @@ try {
   };
   if (BROWSER_ENTRY) await runBrowserEntry();
   else if (REQUEST_FIXTURE) await runRequestFixture();
+  else if (EXTENSION_WEBUI) await runExtensionWebUi();
   else await runFixture();
 } catch (error) {
   failure = error;

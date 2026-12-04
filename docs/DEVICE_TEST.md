@@ -63,9 +63,12 @@ python -I tests/android-host-lab.py "$SERIAL" --token-file artifacts/phase05-loc
 node tests/android-cdp-lab.mjs "$SERIAL"
 node tests/android-cdp-lab.mjs "$SERIAL" --multi-world
 node tests/android-cdp-lab.mjs "$SERIAL" --request-fixture
+node tests/android-cdp-lab.mjs "$SERIAL" --extension-webui
 ```
 
 `--request-fixture` 只在自己新建的 OTR Target 上测试 CDP Fetch：浏览器须报告 Target 属于同一临时 context，只能拦截本轮随机路径的精确回环候选请求。源站必须分别收到候选 1 / 0 / 1 次，对照三轮都到达，且浏览器报告拦截轮候选发生网络错误。它不调用 CEM DNR，也不提供普通标签的生产网络接入。
+
+`--extension-webui` 先验证 `chrome://chrome-urls/` 可提交，再检查 `chrome://extensions/`。全程使用一次性 OTR context，不启动服务器或 reverse，不读取扩展清单，不尝试安装。退出码 0 表示探测完成，**须看 JSON 的 `extensions.status`**；`control.extensionRegistration` 仅表示已辨认的浏览器目录中是否列出、是否可点该项，目录未就绪或结构不同则为 `unobserved`。OTR 导航失败不能单独证明普通 Profile 中不存在扩展功能。
 
 仅在可信独占开发机运行；即使绑定 loopback，临时浏览器级端点在转发期间也不是按应用授权。测试必须创建一次性 OTR context，结束后核查 `adb forward --list` 与 `adb reverse --list`。若导航时 USB 断开，脚本已请求 context 在连接断开时自动销毁，但设备端清理仍需重连后复核；仅清除错误日志对应的本轮残留端口，不执行 `--remove-all`。不要把创建后接管再导航，等同于网页直接打开的第一次导航。证据见 [Java](evidence/phase05-android-java-arm64.json)、[Android CDP 单 World](evidence/phase05-android-cdp.md) 与 [Phase 1.5 多 World](evidence/phase15-execution.md)。
 

@@ -32,6 +32,14 @@ ARM64 ELF 均来自 base。主库 `libchrome.so` 为 AArch64 / `ET_DYN`，207,22
 
 拦截轮明确收到一次 `requestPaused`，并在页面观察到候选网错。**这是 CDP 调试传输的真实 Chrome 请求实验，不调用 CEM DNR，也不提供扩展授权、普通 Profile 身份或生产 DNR 性能。** `AttestedBrowserExecution` 现将嵌套 frame 的证据和单隔离 World 的普通顶层需求分开；能力门未因本实验而放行。
 
+## 原生扩展管理入口复核
+
+- 已验签的 `.107` `chrome` split 中，SDK `dexdump -d -n` 找到四处 `chrome://extensions/` 字面引用。`ChromeTabbedActivity` 和 `CustomTabActivity` 的分支导航到该 URL、记 `MobileMenuManageExtensions`；另外两处做 URL 检查或路由。说明 **Java 菜单路由代码确实存在**，不是安装、授权、注册表或 WebUI 控制器可用的证明。`libchrome.so` 能读到 `chrome-extension://`、`ExtensionServiceWorker`、`ExtensionInstallForcelist` 等标记，仅为字符串命中，不能给 Play 构建推断 GN 配置或可达性。
+- 同一手机运行 `node tests/android-cdp-lab.mjs <设备> --extension-webui`。在获准 USB 调试且解锁时，先核对 Play Chrome 报告的 Target 归属，再只在新建的一次性无痕 context 导航。`chrome://chrome-urls/` 确实提交，`chrome://extensions/` 返回 `net::ERR_INVALID_URL`。没有枚举普通标签，未安装扩展或调整 Chrome flags；只建立了本轮 forward，结束无端口残留。**普通 Profile 未测试**；这组结果不能单独排除仅在普通 Profile 注册的控制器。随后复跑 `--browser-entry` 成功。双 World 和请求夹具第一次复测因手机自动锁屏未创建 Target；再次解锁后，入口探测复现同样导航结果，双 World 在 USB 断开时未跑完，请求夹具未启动。本机 forward 列表无残留；恢复本地 ADB 发现后设备为 `unauthorized`，设备端 reverse 尚无法确认。此前独立通过的双 World 与请求夹具不计为本轮复测。
+- [Chrome URL 目录后台](https://chromium.googlesource.com/chromium/src/+/03768130ff041b65ae5b9ec12e4f1902756ffb44/chrome/browser/ui/webui/chrome_urls/chrome_urls_handler.cc)读取 [WebUIConfigMap](https://chromium.googlesource.com/chromium/src/+/03768130ff041b65ae5b9ec12e4f1902756ffb44/content/public/browser/webui_config_map.cc) 中的注册项，以当前 context 判断启用状态；[前端](https://chromium.googlesource.com/chromium/src/+/03768130ff041b65ae5b9ec12e4f1902756ffb44/components/webui/chrome_urls/resources/app.html.ts)以普通文本保留禁用项。脚本据此增加精确目录项检查，不把 `extensions-internals` 当成扩展管理页；目录未加载或结构未知时输出 `unobserved`。第一次设备复跑返回 `unobserved`，没有取得目录注册结果。随后将目录载入的判据从设置项换为目录自身项，兼容 URL 末尾的斜杠；该判据经本地主机假 DOM 检查，尚无最终版设备输出。不把目录存在、可点或缺失单独当作扩展运行证明。
+- Android 的普通 `VIEW/BROWSABLE` 解析能解析 Chrome Web Store HTTPS，不能解析 `chrome://extensions/`；`chrome://chrome-urls/` 同样不能从外部解析，故此结果仅排除把普通隐式 Intent 当作接入点，不是对浏览器内部 WebUI 的判定。
+- [Chrome Web Store 帮助](https://support.google.com/chrome_webstore/answer/1698338?hl=en)说明移动设备即使请求桌面版网站也不能安装扩展；[Chrome 帮助](https://support.google.com/chrome/answer/2664769?hl=en)的手机“添加到桌面”指向同账号电脑上的 Chrome，不是在手机上安装。[Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)公开的注册是注册桌面本机宿主，调用方仍须是已装且获权的扩展；[企业扩展设置帮助](https://support.google.com/chrome/a/answer/7532015?hl=en)的该步骤适用 Windows，并不是这台手机的安装接口。
+
 ## 设备运行与技术路线决策
 
 官方 USB DevTools `--browser-entry` 通过（CDP 1.3），未枚举或接管用户标签。首次 `--multi-world` 在 `Page.navigate` 时超时，USB 同时断连。重连并授权后，`adb forward --list` 与 `adb reverse --list` 均无残留；再跑 `--multi-world` 完整通过，前后均只使用脚本新建的一次性 OTR context。两套命名隔离 World 都在页面首脚本前执行；MAIN 看不到隔离全局和绑定，重放未被接受；刷新和后续导航产生了新文档并拒绝旧上下文。源站收到 A 两次、B 一次，进程退出正常，复查转发列表为空。未枚举普通标签，也未把上述结果视为普通标签或第三方扩展的执行证明。未替换、重签或清除 Play Chrome，也未对正式 CEM 运行 instrumentation。

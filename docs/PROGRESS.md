@@ -4,6 +4,7 @@
 - 统一 Runtime 注册 9 项 DNR 规则管理 API，按实际安装授权和代次拒绝未授权调用。DNR 权限只开放本地规则管理；静态、动态和会话规则不作用于 Chrome 请求。
 - 生产 CEM 管理页可打开已启用扩展声明的静态 Popup/Options 页面。此 WebView 不执行扩展脚本、不开放网络和 Runtime RPC，安装失效时销毁会话。它不是 `chrome-extension://` 宿主。
 - USB 重连后复跑 ARM64 `.smoke` 与 Chrome OTR 验收。设备上报的 `.107` revision 已对照公开源码；双 World、首次导航/刷新及旧上下文拒绝通过。独立的 CDP Fetch 夹具只拦截临时回环候选，服务端到达为 1 / 0 / 1，不记为 CEM DNR。
+- 追加原生扩展入口验收：`.107` 的 DEX 含 `chrome://extensions/` 菜单路由，但真机一次性无痕上下文的浏览器内部页对照可用，扩展管理页返回 `ERR_INVALID_URL`；未读普通标签或尝试安装。详见 [原生入口证据](evidence/phase41-native-host.md#原生扩展管理入口复核)。
 - Debug opt-in Worker RPC 增加 `storage.session` 和有限的 `browser` 别名；分 Profile、代次撤销、权限及请求大小负例通过 ARM64 `.smoke`。同轮静态页面与备份恢复夹具亦通过；见 [Runtime 验证](evidence/phase41-runtime.md)。
 - 诊断页新增安装库备份和空库恢复。归档仅迁移扩展快照和身份，不恢复启用、授权、签名信任或运行时存储。旧快照迁移按独立用例验收。
 - 保持原版 Play Chrome 为目标，不更换浏览器或放宽安全边界。真实普通标签 MV3、六款原版扩展功能、真实 CEM DNR、完整交互扩展页面和浏览器生产性能仍未验收；见[兼容性矩阵](COMPATIBILITY.md)。
