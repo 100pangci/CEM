@@ -5,6 +5,12 @@
 - Runtime Dispatcher 从 50 增至 59 个 wire handler。其中 9 个新增 handler 管理静态 ruleset、独立静态规则、动态规则及 Session 规则。只接受可信扩展上下文；激活、权限检查与卸载清理使用当前已提交的安装状态。`declarativeNetRequest` 可显式授予本地规则管理，不能授权访问站点或 Chrome 网络。生成矩阵的 Dispatcher 注册数不计为 Android 浏览器或 Chrome 验证数。DNR 服务按 CEM 安装维护规则；目前没有可用于真实请求的 Profile/Document 权威来源，也未建立分浏览器 Profile 的部署。
 - 管理 UI 对已启用安装提供静态 Popup/Options 入口，读取原样资源路径，以每扩展 synthetic HTTPS Origin 加载。`script-src 'none'` 和 WebView 禁用 JavaScript 同时设置；不开放网络、持久 DOM 存储或扩展 API。一次性启动令牌、当前安装代次与撤销后销毁 WebView 协同工作。这是 CEM 静态预览，不是 Chrome 扩展页面，也不等同于首次打开 Tampermonkey、AdGuard 或 Stylus 的可操作原样 UI。
 
+## 标签页异步消息
+
+`AttestedBrowserExecution` 接入 CEM Runtime 的消息监听、发送、应答、无应答与事件取回。每次操作前后都复核同一已认证的页面和执行上下文；若取出事件期间浏览器已换掉上下文，就丢弃该批事件并撤销旧文档，不能转投给新上下文。请求仍由 Runtime 限定为同一安装代次、会话与 Profile，不从消息体取身份。宿主须把取回的事件投递到刚验证的具体上下文，而不是当前任意标签页。
+
+定向 JVM 回归 28/28 通过；新增用例覆盖同安装的请求／应答往返、无关上下文不能取走消息或冒领令牌，以及取回期间上下文更换时不投递旧消息。测试使用内存浏览器身份源与真实 CEM Runtime，未注册 Play Chrome 普通标签页的生产身份来源，也未在手机上开启该接线。
+
 ## 隔离 Worker
 
 Debug 的 `cemQuickJsWorker=true` 将已提交安装快照中的模块交给 `isolatedProcess`。新增受限 RPC：无网络权限的服务进程通过有界请求和响应与 CEM 主进程通信，主进程使用启动时绑定的安装代次与 Profile 调用统一 Runtime，而不是采信脚本自报身份。QuickJS 暴露 6 个 `chrome.storage.local` 方法和 `chrome.runtime.getPlatformInfo`，支持 Promise 与可选 callback；回调错误通过 `runtime.lastError` 暴露。Worker 仍为实验 opt-in；没有 `browser.*`、完整消息/Port、Service Worker Web API 或可运行大型原样扩展的后端，本轮未把它连接到 Chrome 普通文档。

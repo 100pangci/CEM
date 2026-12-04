@@ -169,6 +169,40 @@ internal class AttestedBrowserExecution(
         return reply.copy(events = reply.events.filter { it.endpoint in liveEndpoints })
     }
 
+    @Synchronized
+    fun listenForMessages(realm: Realm, sender: BrowserContextEvidence, enabled: Boolean): Boolean =
+        withCurrentBinding(realm, sender) { bridge.listenForMessages(it.endpoint, it.context, enabled) } ?: false
+
+    @Synchronized
+    fun sendMessage(realm: Realm, sender: BrowserContextEvidence, request: String): ExecutionMessageSend? =
+        withCurrentBinding(realm, sender) { bridge.sendMessage(it.endpoint, it.context, request) }
+
+    @Synchronized
+    fun respondToMessage(
+        realm: Realm,
+        sender: BrowserContextEvidence,
+        requestToken: String,
+        response: String,
+    ): Boolean = withCurrentBinding(realm, sender) {
+        bridge.respondToMessage(it.endpoint, it.context, requestToken, response)
+    } ?: false
+
+    @Synchronized
+    fun messageWithoutResponse(realm: Realm, sender: BrowserContextEvidence, requestToken: String): Boolean =
+        withCurrentBinding(realm, sender) { bridge.messageWithoutResponse(it.endpoint, it.context, requestToken) } ?: false
+
+    /** A stale or unrelated world cannot consume the current endpoint's queued deliveries. */
+    @Synchronized
+    fun drainEvents(realm: Realm, sender: BrowserContextEvidence): List<ExecutionEvent> =
+        withCurrentBinding(realm, sender) { bridge.drainEvents(it.endpoint, it.context) }.orEmpty()
+
+    private fun <T> withCurrentBinding(realm: Realm, sender: BrowserContextEvidence, action: (Binding) -> T): T? {
+        val binding = realms[realm]?.takeIf { it.evidence == sender } ?: return null
+        if (!verifyBinding(binding)) return null
+        val result = action(binding)
+        return result.takeIf { verifyBinding(binding) }
+    }
+
     private fun verifyBinding(binding: Binding): Boolean {
         val state = current(binding.state.handle) ?: return false
         if (observeContext(state, binding.evidence.installation) == binding.evidence) return true

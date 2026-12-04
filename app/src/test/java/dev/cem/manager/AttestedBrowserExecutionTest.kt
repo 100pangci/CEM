@@ -30,10 +30,15 @@ import java.io.ByteArrayOutputStream
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -172,6 +177,55 @@ class AttestedBrowserExecutionTest {
     }
 
     @Test
+    fun messageRoundTripUsesOnlyTheBoundSenderAndReceiver() = fixture { source, adapter, install ->
+        val (origin, originProof) = adapter.attach(source, source.frame(1), install)
+        val (receiver, receiverProof) = adapter.attach(source, source.frame(2), install)
+        val (bystander, bystanderProof) = adapter.attach(source, source.frame(3), install)
+        assertFalse(adapter.listenForMessages(receiver, bystanderProof, true))
+        assertTrue(adapter.listenForMessages(receiver, receiverProof, true))
+
+        val request = adapter.sendMessage(origin, originProof, """{"n":1}""") as ExecutionMessageSend.Queued
+        assertTrue(adapter.drainEvents(receiver, bystanderProof).isEmpty())
+        val received = adapter.drainEvents(receiver, receiverProof).single()
+        assertEquals("runtime.onMessage", received.name)
+        val arguments = Json.parseToJsonElement(received.arguments).jsonArray
+        assertEquals("""{"n":1}""", arguments.first().toString())
+        assertEquals(JsonPrimitive(request.requestToken), arguments.last())
+        assertFalse(adapter.respondToMessage(bystander, bystanderProof, request.requestToken, "false"))
+        assertFalse(adapter.messageWithoutResponse(receiver, bystanderProof, request.requestToken))
+        assertTrue(adapter.respondToMessage(receiver, receiverProof, request.requestToken, "true"))
+        assertFalse(adapter.respondToMessage(receiver, receiverProof, request.requestToken, "false"))
+
+        val response = adapter.drainEvents(origin, originProof).single()
+        assertEquals("runtime.onMessageResponse", response.name)
+        assertEquals(listOf(JsonPrimitive(request.requestToken), JsonPrimitive(true)),
+            Json.parseToJsonElement(response.arguments).jsonArray.take(2))
+        assertTrue(adapter.drainEvents(origin, originProof).isEmpty())
+    }
+
+    @Test
+    fun queuedMessageIsNotDeliveredIfReceiverWorldChangesWhileDraining() = fixture { source, adapter, install ->
+        val (origin, originProof) = adapter.attach(source, source.frame(1), install)
+        val frame = source.frame(2)
+        val (receiver, receiverProof) = adapter.attach(source, frame, install)
+        assertTrue(adapter.listenForMessages(receiver, receiverProof, true))
+        val request = adapter.sendMessage(origin, originProof, "null") as ExecutionMessageSend.Queued
+
+        var reads = 0
+        source.beforeContextRead = {
+            if (++reads == 2) source.context(source.docs.getValue(frame), install)
+        }
+        assertTrue(adapter.drainEvents(receiver, receiverProof).isEmpty())
+        assertEquals(2, reads)
+        source.beforeContextRead = null
+        assertFalse(adapter.respondToMessage(receiver, receiverProof, request.requestToken, "true"))
+        val (replacement, replacementProof) = adapter.attach(source, frame, install)
+        assertTrue(adapter.listenForMessages(replacement, replacementProof, true))
+        assertTrue(adapter.drainEvents(replacement, replacementProof).isEmpty())
+        assertFalse(adapter.respondToMessage(replacement, replacementProof, request.requestToken, "true"))
+    }
+
+    @Test
     fun rejectsOffRecordForeignOrUnstableProfileBindings() = fixture { source, adapter, install ->
         val offRecord = source.frame(1, profile = source.profile.copy(offTheRecord = true))
         source.commit(offRecord)
@@ -245,6 +299,16 @@ class AttestedBrowserExecutionTest {
             val realm = requireNotNull(adapter.bind(document, adapter.endpoint(document)))
             assertEquals("{\"value\":{}}", adapter.dispatch(realm, sender, STORAGE)?.wire)
         }
+
+    private fun AttestedBrowserExecution.attach(
+        source: FakeSource,
+        frame: HostFrameKey,
+        installation: InstallationRef,
+    ): Pair<AttestedBrowserExecution.Realm, BrowserContextEvidence> {
+        val evidence = source.context(source.commit(frame), installation)
+        val document = requireNotNull(open(frame))
+        return requireNotNull(bind(document, endpoint(document))) to evidence
+    }
 
     private fun AttestedBrowserExecution.endpoint(document: AttestedBrowserExecution.Document): String =
         requireNotNull(phase(document, RunAt.DOCUMENT_IDLE)).batches.single().endpoint
