@@ -9,6 +9,12 @@
 
 Debug 的 `cemQuickJsWorker=true` 将已提交安装快照中的模块交给 `isolatedProcess`。新增受限 RPC：无网络权限的服务进程通过有界请求和响应与 CEM 主进程通信，主进程使用启动时绑定的安装代次与 Profile 调用统一 Runtime，而不是采信脚本自报身份。QuickJS 暴露 6 个 `chrome.storage.local` 方法和 `chrome.runtime.getPlatformInfo`，支持 Promise 与可选 callback；回调错误通过 `runtime.lastError` 暴露。Worker 仍为实验 opt-in；没有 `browser.*`、完整消息/Port、Service Worker Web API 或可运行大型原样扩展的后端，本轮未把它连接到 Chrome 普通文档。
 
+### Worker 安装元数据 API
+
+隔离 Worker 现在提供 `chrome.runtime.id`、同步的 `chrome.runtime.getManifest()` 和 `chrome.runtime.getVersion()`，无需 `storage` 授权。ID 由主进程在启动时根据已提交安装绑定；同步方法沿用有界 RPC，每次读取当前安装代次并反序列化独立结果。更新后旧代次请求被拒绝。Manifest 响应仍受既有 256 KiB 上限约束，未开放 `getURL()`、扩展请求或新权限。
+
+JVM 定向回归 18/18、Native Worker CTest 2/2 通过。新回归核对了无储存授权时的身份和版本、代次撤销、QuickJS 中同步调用与深层对象独立性。独立 `.smoke` 夹具也追加了启动阶段和同一安装 ID 的检查，两份 `.smoke` APK 已构建，尚未在设备执行本次新增检查。这不是 Chrome 普通标签接线。
+
 ### 资源预算
 
 未放宽实验性的 2 MiB 源图和 16 MiB QuickJS 堆界限。原样 AdGuard `5.6.2.9` 的 `pages/background.js` 单文件已达 9,038,281 字节，单凭扩大模块图上限也无法证明堆峰值、启动耗时或运行兼容性。较大的样本需要先测量安装快照读取、SharedMemory 交付、副本和引擎编译内存，再考虑按扩展的有界分阶段加载方案。Chrome 注入延迟和真实 DNR 请求开销因缺少浏览器后端未测，不以 JVM 匹配耗时替代。

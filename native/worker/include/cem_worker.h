@@ -114,8 +114,8 @@ class Engine {
 // |is_module| is true, the source name must be a canonical package-relative path
 // and |module_resolver| must resolve only resources from the same committed
 // package snapshot. When |api_dispatcher| is non-null and |api_surface| is a
-// bounded JSON description, the prelude exposes only that asynchronous API
-// surface and routes requests through the dispatcher.
+// bounded JSON description, the prelude exposes the declared async methods and
+// supported synchronous metadata methods, routing requests through the dispatcher.
 std::shared_ptr<Engine> CreateEngine(
     std::string source,
     std::string source_name,

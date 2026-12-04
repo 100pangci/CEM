@@ -241,6 +241,34 @@ class PlatformIntegrationTest {
     }
 
     @Test
+    fun workerMetadataUsesTheCommittedGenerationWithoutRequiringStoragePermission() {
+        val backend = FakeWorkerBackend().apply { autoStart = true }
+        val scheduler = ManualWorkerScheduler()
+        newRuntime(WorkerPlatform(backend, scheduler, scheduler)).use { runtime ->
+            val extension = install(runtime, grants = emptySet(), version = "2")
+            val profile = ProfileKey("worker-metadata")
+            bind(runtime, frame = "metadata-frame", document = "metadata-doc", profile = profile)
+            assertTrue(runtime.dispatchBackgroundEvent(extension.id, profile, WorkerEvent("wake")) is WorkerDispatchResult.Accepted)
+            val launch = backend.launchAt(0).request
+            val surface = kotlinx.serialization.json.Json.parseToJsonElement(runtime.describe(launch)).jsonObject
+            assertEquals(JsonPrimitive(extension.id), surface["extensionId"])
+            assertEquals(JsonArray(listOf(JsonPrimitive("runtime.getManifest"), JsonPrimitive("runtime.getVersion"))), surface["synchronous"])
+            assertFalse(surface.toString().contains("storage."))
+            val manifestRequest = """{"method":"runtime.getManifest","args":[]}"""
+            val manifest = kotlinx.serialization.json.Json.parseToJsonElement(runtime.dispatch(launch, manifestRequest))
+                .jsonObject.getValue("value").jsonObject
+            assertEquals(JsonPrimitive("2"), manifest["version"])
+            assertEquals(JsonPrimitive("worker.js"), manifest.getValue("background").jsonObject["service_worker"])
+            assertEquals("""{"value":"2"}""", runtime.dispatch(launch, """{"method":"runtime.getVersion","args":[]}"""))
+            assertEquals("""{"error":"API_UNAVAILABLE"}""", runtime.dispatch(launch, """{"method":"runtime.getURL","args":["worker.js"]}"""))
+
+            install(runtime, grants = emptySet(), version = "3", updateId = extension.id)
+            assertEquals("", runtime.describe(launch))
+            assertEquals("""{"error":"INVALID_CONTEXT"}""", runtime.dispatch(launch, manifestRequest))
+        }
+    }
+
+    @Test
     fun unavailableWorkerBackendFailsClosedInsteadOfPretendingToRun() {
         val scheduler = ManualWorkerScheduler()
         val runtime = newRuntime(WorkerPlatform(UnavailableWorkerBackend, scheduler, scheduler))

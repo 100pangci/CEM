@@ -40,7 +40,9 @@ internal object JavaScriptApiSurface {
             }
         }
 
-    private val synchronousMethods = setOf("runtime.getVersion", "runtime.getURL", "i18n.getMessage", "i18n.getUILanguage")
+    private val synchronousMethods = setOf(
+        "runtime.getManifest", "runtime.getVersion", "runtime.getURL", "i18n.getMessage", "i18n.getUILanguage",
+    )
 
     fun schemaName(wire: String): String = when {
         wire.startsWith("storage.local.") || wire.startsWith("storage.session.") ->

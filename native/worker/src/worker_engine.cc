@@ -237,6 +237,22 @@ constexpr char kPrelude[] = R"CEMJS((function () {
       space[key] = value;
       return true;
     }
+    function requestValue(method, args) {
+      const reply = JSON.parse(apiHost.request.call(apiHost, JSON.stringify({ method: method, args: args })));
+      if (Object.hasOwn(reply, 'error')) {
+        const errors = {
+          PERMISSION_DENIED: 'The extension does not have permission for this API.',
+          INVALID_ARGUMENTS: 'Invalid arguments for this API.',
+          LIMIT_EXCEEDED: 'Extension API request is too large.',
+          QUOTA_EXCEEDED: 'Extension storage quota exceeded.',
+          STORAGE_ERROR: 'Unable to commit or read extension storage.',
+          API_UNAVAILABLE: 'This API is not supported.'
+        };
+        throw new Error(Object.hasOwn(errors, reply.error) ? errors[reply.error] : 'Extension API request failed.');
+      }
+      if (!Object.hasOwn(reply, 'value')) throw new Error('Invalid extension API reply.');
+      return reply.value;
+    }
     function asyncMethod(method, min, max, voidResult) {
       return function () {
         const args = Array.prototype.slice.call(arguments);
@@ -246,23 +262,21 @@ constexpr char kPrelude[] = R"CEMJS((function () {
           if (args.length < min || args.length > max || args.some(function (arg) { return typeof arg === 'function'; })) {
             throw new TypeError('Invalid arguments for this API.');
           }
-          const reply = JSON.parse(apiHost.request.call(apiHost, JSON.stringify({ method: method, args: args })));
-          if (Object.hasOwn(reply, 'error')) {
-            const errors = {
-              PERMISSION_DENIED: 'The extension does not have permission for this API.',
-              INVALID_ARGUMENTS: 'Invalid arguments for this API.',
-              LIMIT_EXCEEDED: 'Extension API request is too large.',
-              QUOTA_EXCEEDED: 'Extension storage quota exceeded.',
-              STORAGE_ERROR: 'Unable to commit or read extension storage.',
-              API_UNAVAILABLE: 'This API is not supported.'
-            };
-            throw new Error(Object.hasOwn(errors, reply.error) ? errors[reply.error] : 'Extension API request failed.');
-          }
-          if (!Object.hasOwn(reply, 'value')) throw new Error('Invalid extension API reply.');
-          return reply.value;
+          return requestValue(method, args);
         });
         return fromCallback(result, callback, voidResult === true);
       };
+    }
+    if (typeof surface.extensionId === 'string' && /^[a-p]{32}$/.test(surface.extensionId)) {
+      runtime.id = surface.extensionId;
+    }
+    for (const method of surface.synchronous || []) {
+      if (method !== 'runtime.getManifest' && method !== 'runtime.getVersion') continue;
+      putMember(method, function () {
+        if (arguments.length !== 0) throw new TypeError('Invalid arguments for this API.');
+        // Each reply is parsed anew. A mutated manifest cannot affect the snapshot or later calls.
+        return requestValue(method, []);
+      });
     }
     function addApiEvent(name) {
       const listeners = new Set();

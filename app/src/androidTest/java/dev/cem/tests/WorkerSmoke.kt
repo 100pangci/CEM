@@ -314,6 +314,7 @@ internal object WorkerSmoke {
                 val primary = profiles.first().first
                 val secondary = profiles.last().first
                 dispatchAndAwait(primary, WorkerEvent("fixture.module", """{"value":42,"profile":"primary"}"""), reportTiming = true)
+                dispatchAndAwait(primary, WorkerEvent("fixture.verifyIdentity", """{"id":"${installed.id}"}"""))
                 dispatchAndAwait(primary, WorkerEvent("fixture.verifyStorageEvent", "{}"))
                 dispatchAndAwait(secondary, WorkerEvent("fixture.module", """{"value":42,"profile":"secondary"}"""))
                 dispatchAndAwait(secondary, WorkerEvent("fixture.verifyStorageEvent", "{}"))
@@ -365,6 +366,22 @@ internal object WorkerSmoke {
               if (local.fixtureAnswer !== answer) throw new Error('local storage did not survive generation change');
             });
         """.trimIndent() else ""
+        val identityChecks = if (useApis || isolatedWithoutGrant) """
+            const manifest = chrome.runtime.getManifest();
+            if (chrome.runtime.getVersion() !== '1' || manifest.name !== 'CEM worker runtime smoke' ||
+                manifest.background.service_worker !== 'worker/entry.mjs' || typeof chrome.runtime.getURL !== 'undefined') {
+              throw new Error('worker launch metadata mismatch');
+            }
+            manifest.background.service_worker = 'tampered';
+            if (chrome.runtime.getManifest().background.service_worker !== 'worker/entry.mjs') {
+              throw new Error('manifest is not an independent copy');
+            }
+            addEventListener('fixture.verifyIdentity', ({ data }) => {
+              if (chrome.runtime.id !== JSON.parse(data).id || browser.runtime.id !== chrome.runtime.id) {
+                throw new Error('worker installation ID mismatch');
+              }
+            });
+        """.trimIndent() else ""
         val apiChecks = if (useApis) """
             if (typeof fetch !== 'undefined') throw new Error('ungranted Worker networking');
             if (typeof browser !== 'object' || browser !== chrome) throw new Error('browser alias mismatch');
@@ -411,6 +428,7 @@ internal object WorkerSmoke {
                 "manifest.json" to """{"manifest_version":3,"name":"CEM worker runtime smoke","version":"1","background":{"service_worker":"worker/entry.mjs","type":"module"}$permissions}""",
                 "worker/entry.mjs" to """
                     import { answer } from "./answer.mjs";
+                    $identityChecks
                     $apiListeners
                     addEventListener('fixture.module', async ({ data }) => {
                       const eventData = JSON.parse(data);

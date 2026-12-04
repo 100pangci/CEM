@@ -639,7 +639,8 @@ internal class ExtensionRuntime(
         val caller = workerApiCaller(request) ?: return ""
         val methods = dispatcher.registeredMethods(caller).filter { it in WORKER_API_METHODS }
         val delivered = if (methods.any { it.startsWith("storage.") }) setOf("storage.onChanged") else emptySet()
-        return dev.cem.runtime.api.JavaScriptApiSurface.describe(methods, delivered).toString()
+        val surface = dev.cem.runtime.api.JavaScriptApiSurface.describe(methods, delivered)
+        return JsonObject(surface + ("extensionId" to JsonPrimitive(caller.installation.installation.extensionId))).toString()
     }
 
     /** The isolated process supplies no installation, grant or profile fields in this request. */
@@ -1215,7 +1216,7 @@ internal class ExtensionRuntime(
         const val EVENT_PORT_MESSAGE = "runtime.onPortMessage"
         const val EVENT_PORT_DISCONNECT = "runtime.onPortDisconnect"
         val WORKER_API_METHODS = setOf(
-            "runtime.getPlatformInfo",
+            "runtime.getPlatformInfo", "runtime.getManifest", "runtime.getVersion",
             "storage.local.get", "storage.local.getKeys", "storage.local.getBytesInUse",
             "storage.local.set", "storage.local.remove", "storage.local.clear",
             "storage.session.get", "storage.session.getKeys", "storage.session.getBytesInUse",

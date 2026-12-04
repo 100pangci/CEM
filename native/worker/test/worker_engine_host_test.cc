@@ -245,6 +245,50 @@ void TestBasicDispatch() {
   Shutdown(&session);
 }
 
+void TestSynchronousRuntimeMetadata() {
+  class MetadataDispatcher final : public cem::worker::ApiDispatcher {
+   public:
+    bool DispatchApi(const std::string& request, std::string* reply) override {
+      if (request == R"({"method":"runtime.getManifest","args":[]})") {
+        *reply = R"({"value":{"version":"2","background":{"service_worker":"worker.js"}}})";
+        return true;
+      }
+      if (request == R"({"method":"runtime.getVersion","args":[]})") {
+        *reply = R"({"value":"2"})";
+        return true;
+      }
+      return false;
+    }
+  };
+
+  Session session;
+  std::string error;
+  session.engine = cem::worker::CreateEngine(R"JS(
+    const runtime = chrome.runtime;
+    if (runtime.id !== 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' || browser.runtime !== runtime) {
+      throw new Error('launch identity mismatch');
+    }
+    if (runtime.getVersion() !== '2' || typeof runtime.getURL !== 'undefined') {
+      throw new Error('unexpected runtime API surface');
+    }
+    const manifest = runtime.getManifest();
+    manifest.background.service_worker = 'changed';
+    if (runtime.getManifest().background.service_worker !== 'worker.js') {
+      throw new Error('manifest not copied');
+    }
+    let rejected = false;
+    try { runtime.getManifest('unexpected'); }
+    catch (error) { rejected = error instanceof TypeError; }
+    if (!rejected) throw new Error('invalid arguments accepted');
+  )JS", "worker.js", session.sink, FastLimits(), &error, false, nullptr,
+      std::make_shared<MetadataDispatcher>(),
+      R"({"extensionId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","synchronous":["runtime.getManifest","runtime.getVersion","runtime.getURL"]})");
+  REQUIRE(session.engine != nullptr);
+  session.engine->Start();
+  REQUIRE(session.sink->WaitStarted(3000));
+  Shutdown(&session);
+}
+
 void TestOnMessageAndPersistence() {
   Limits limits = FastLimits();
   Session session;
@@ -815,6 +859,7 @@ struct TestCase {
 int main() {
   const TestCase tests[] = {
       {"basic_dispatch", TestBasicDispatch},
+      {"synchronous_runtime_metadata", TestSynchronousRuntimeMetadata},
       {"onmessage_and_persistence", TestOnMessageAndPersistence},
       {"missing_listener_is_permanent", TestMissingListenerIsPermanent},
       {"thrown_listener_is_retryable", TestThrownListenerIsRetryable},
