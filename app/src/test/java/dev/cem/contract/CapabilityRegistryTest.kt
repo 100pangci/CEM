@@ -27,6 +27,23 @@ class CapabilityRegistryTest {
     }
 
     @Test
+    fun localPlatformDoesNotAuthorizeBrowserDocumentOrContext() {
+        val required = mapOf(
+            "document.open.main_frame" to HostCapability.DOCUMENT_IDENTITY,
+            "document.open.subframe" to HostCapability.FRAME_LIFECYCLE,
+            "execution_context.bind" to HostCapability.ISOLATED_WORLD,
+            "content_script.document_start" to HostCapability.DOCUMENT_START,
+            "content_script.document_end" to HostCapability.DOCUMENT_END,
+            "content_script.document_idle" to HostCapability.DOCUMENT_IDLE,
+        )
+        required.forEach { (scenario, capability) ->
+            val decision = CapabilityRegistry.localPlatform.negotiate(listOf(CapabilityRequirement(capability, scenario)))
+            assertFalse(scenario, decision.allowed)
+            assertTrue(scenario, decision.failures.any { it.capability == capability })
+        }
+    }
+
+    @Test
     fun verifiedCapabilityIsLimitedToRecordedScenarios() {
         val verified = CapabilityRecord(
             implementation = CapabilityStatus.VERIFIED,

@@ -8,14 +8,16 @@
 //   to the default profile.
 // * Reserve ports with `tcp:0` and remove only the exact ports ADB assigned to us.
 //   Never use --remove-all and never touch forwards/reverses this process did not create.
-// * The /json/version GET is a fixed loopback URL with redirects disabled; the
-//   advertised WebSocket must be ws://127.0.0.1:<same port>/devtools/browser[/<guid>].
+// * Browser metadata GETs use only fixed loopback paths with redirects disabled.
+//   The advertised WebSocket must be ws://127.0.0.1:<same port>/devtools/browser[/<guid>].
 // * Consume Runtime events only from the fixture target's flattened session.
 // * Do not restart, force-stop, root, hook or change Chrome settings/data.
 //
-// Usage: node tests/android-cdp-lab.mjs <serial> [--multi-world]
+// Usage: node tests/android-cdp-lab.mjs <serial> [--multi-world | --browser-entry]
 //   --multi-world also validates two isolated worlds, a MAIN-world replay
 //   negative control and old-context invalidation across reload and navigation.
+//   --browser-entry checks the existing browser endpoint with /json/version and
+//   Browser.getVersion. It does not enumerate, attach to, create or navigate any page.
 
 import { execFileSync } from 'node:child_process';
 import { createServer, get as httpGet } from 'node:http';
@@ -25,10 +27,11 @@ const args = process.argv.slice(2);
 const positional = args.filter(arg => !arg.startsWith('--'));
 const SERIAL = positional[0];
 const MULTI_WORLD = args.includes('--multi-world');
-if (positional.length !== 1 || !SERIAL ||
-    args.some(arg => arg.startsWith('--') && arg !== '--multi-world') ||
+const BROWSER_ENTRY = args.includes('--browser-entry');
+if (positional.length !== 1 || !SERIAL || (MULTI_WORLD && BROWSER_ENTRY) ||
+    args.some(arg => arg.startsWith('--') && !['--multi-world', '--browser-entry'].includes(arg)) ||
     !/^[\w.:[\]-]+$/.test(SERIAL)) {
-  throw new Error('Usage: node tests/android-cdp-lab.mjs <serial> [--multi-world]');
+  throw new Error('Usage: node tests/android-cdp-lab.mjs <serial> [--multi-world | --browser-entry]');
 }
 
 const BINDING = 'cemFixtureBinding';
@@ -77,6 +80,8 @@ function reserveForward() {
 
 // Direct TCP to 127.0.0.1, no proxy, no redirect following, bounded body.
 function getLoopbackJson(port, path) {
+  if (path !== '/json/version') throw new Error('Unsupported DevTools metadata request');
+  const maxBytes = 65536;
   return new Promise((resolve, reject) => {
     const request = httpGet({
       host: '127.0.0.1', port, path, agent: false,
@@ -96,7 +101,7 @@ function getLoopbackJson(port, path) {
       let size = 0;
       response.on('data', chunk => {
         size += chunk.length;
-        if (size > 65536) {
+        if (size > maxBytes) {
           response.destroy(new Error('response too large'));
           return;
         }
@@ -165,6 +170,9 @@ const contexts = new Map(); // executionContextId -> context description (fixtur
 const bindingEvents = [];
 
 function send(method, params = {}, sessionId) {
+  if (BROWSER_ENTRY && (method !== 'Browser.getVersion' || sessionId)) {
+    throw new Error('Browser-entry mode does not send target or session commands');
+  }
   const id = ++sequence;
   return withTimeout(new Promise((resolve, reject) => {
     pending.set(id, { resolve, reject });
@@ -255,7 +263,9 @@ async function cleanup() {
 
   if (ws?.readyState === WebSocket.OPEN && browserContextId) {
     // disposeOnDetach is a second line of defence if either call fails.
-    await attempt('close target', () => withTimeout(send('Target.closeTarget', { targetId }), 'cleanup closeTarget', 3000));
+    if (targetId) {
+      await attempt('close target', () => withTimeout(send('Target.closeTarget', { targetId }), 'cleanup closeTarget', 3000));
+    }
     await attempt('dispose context', () => withTimeout(
       send('Target.disposeBrowserContext', { browserContextId }), 'cleanup disposeBrowserContext', 3000));
   }
@@ -282,28 +292,14 @@ async function cleanup() {
   return errors;
 }
 
-let failure;
-let cleanupErrors = [];
-try {
-  const policy = adb('shell', 'dumpsys', 'window', 'policy');
-  if (/^\s*inputRestricted=true\s*$/m.test(policy)) throw new Error('Device is locked; unlock it before the fixture test');
-  deviceProperties = {
-    android: adb('shell', 'getprop', 'ro.build.version.release').trim(),
-    sdk: adb('shell', 'getprop', 'ro.build.version.sdk').trim(),
-  };
-
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  fixtureListening = true;
-  fixturePort = server.address().port;
-
-  devicePort = reserveReverse(fixturePort); // recorded only after tcp:0 reported success
-  localPort = reserveForward();             // recorded only after tcp:0 reported success
-
-  // Only /json/version: browser metadata and the browser websocket path, never page
-  // targets or URLs. Direct loopback HTTP; node:http never follows redirects or proxies.
-  const version = await withTimeout(
-    getLoopbackJson(localPort, '/json/version'), 'DevTools /json/version');
+async function openBrowserEndpoint() {
+  localPort = reserveForward(); // recorded only after tcp:0 reported success
+  let version;
+  try {
+    version = await withTimeout(getLoopbackJson(localPort, '/json/version'), 'DevTools /json/version');
+  } catch (error) {
+    throw new Error(`DevTools /json/version unavailable: ${error.message}`);
+  }
   if (typeof version.Browser !== 'string') throw new Error('DevTools version payload is incomplete');
   const wsUrl = validateWebSocketUrl(version.webSocketDebuggerUrl);
 
@@ -316,6 +312,32 @@ try {
   }), 'DevTools websocket open');
 
   const browserVersion = await send('Browser.getVersion');
+  if (browserVersion.product !== version.Browser) throw new Error('DevTools version and WebSocket disagree');
+  return { browserVersion, wsUrl };
+}
+
+async function runBrowserEntry() {
+  const { browserVersion, wsUrl } = await openBrowserEndpoint();
+  console.log(JSON.stringify({
+    mode: 'browser-entry',
+    device: { ...deviceProperties, chrome: browserVersion.product },
+    browserSocketReachable: true,
+    browserWebSocketUsesGuid: wsUrl.pathname !== '/devtools/browser',
+    protocolVersion: browserVersion.protocolVersion,
+    pageTargetsEnumeratedOrAttached: false,
+    productionIdentityVerified: false,
+  }, null, 2));
+}
+
+async function runFixture() {
+  const policy = adb('shell', 'dumpsys', 'window', 'policy');
+  if (/^\s*inputRestricted=true\s*$/m.test(policy)) throw new Error('Device is locked; fixture target was not created');
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  fixtureListening = true;
+  fixturePort = server.address().port;
+  devicePort = reserveReverse(fixturePort);
+  const { browserVersion, wsUrl } = await openBrowserEndpoint();
   const context = await send('Target.createBrowserContext', { disposeOnDetach: true });
   browserContextId = context.browserContextId;
   if (!browserContextId) throw new Error('Chrome refused an isolated browser context');
@@ -497,6 +519,17 @@ try {
   };
   console.log(JSON.stringify(report, null, 2));
   if (report.result !== 'pass') process.exitCode = 1;
+}
+
+let failure;
+let cleanupErrors = [];
+try {
+  deviceProperties = {
+    android: adb('shell', 'getprop', 'ro.build.version.release').trim(),
+    sdk: adb('shell', 'getprop', 'ro.build.version.sdk').trim(),
+  };
+  if (BROWSER_ENTRY) await runBrowserEntry();
+  else await runFixture();
 } catch (error) {
   failure = error;
 } finally {

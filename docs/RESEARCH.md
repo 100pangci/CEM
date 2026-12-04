@@ -1,5 +1,13 @@
 # 源码与官方安装包证据
 
+## Phase 4.0：Android Chromium 扩展路线的证据边界（2026-12-03）
+
+- Chromium [build flags 文档](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/extensions/docs/buildflags.md) 与仓库固定源码共同表明，Extensions Core 涉及构建期 Android Desktop 开关；这不是普通 Play Chrome 可动态打开的运行时能力。改 CEM 侧 flag 不能补回 Play APK 未编入的 Browser/Renderer/Network Service 组件。
+- Chromium Android 内部分支的 [`ScriptInjectionTracker`](https://chromium.googlesource.com/chromium/src/+/refs/heads/lkgr-android-internal/extensions/browser/script_injection_tracker.cc) 可供研究脚本注入生命周期和跟踪职责；它属于 Chromium 源码实现证据，不证明目标 Play APK 存在可调用入口，也不能证明 CEM 已取得普通 Tab 的文档授权。
+- [Thorium Android README](https://github.com/Alex313031/Thorium/blob/main/README.md) 与 [Thorium Android 发布仓库](https://github.com/Alex313031/Thorium-Android) 可作为独立 Chromium fork 路线的线索。其 Android 扩展声明依赖浏览器自身构建和集成；未在本仓库重建其补丁栈，也没有把 README 声明当作未修改 Play Chrome 的运行验证。
+- CEM 当前仍以未经修改的 Play Chrome 为目标，因此继续要求可信 Tab/Profile/Target/Frame/Document/ExecutionContext 关联、Renderer 注入、权限与网络服务接线逐层取证。临时 CDP target、world 数字或反射对象关联都不能单独建立生产授权。
+- 本批新增 Runtime `userScripts` 管理状态 API，并将 opt-in QuickJS Worker 接入 Android `isolatedProcess`。ARM64 真机 CEM 自有快照 smoke 证明服务 UID 隔离、无 INTERNET 权限校验及模块事件调度；尚未实现 `chrome.*` RPC、USER_SCRIPT 世界、阶段调度、普通标签注入或 DNR Network Service 后端。完整边界与真机夹具证据见 [Phase 4.0 记录](evidence/phase40-runtime-api.md)。
+
 ## Phase 2：固定版本和移植范围
 
 设备 `/json/version` 报告的 revision 与 `158.0.8127.42` tag 对应同一提交 `52bdd21723d5db0c9ab11716d38feac74828cf84`。文件、许可证及字节 SHA-256 见 [上游清单](../native/third_party/chromium/UPSTREAM.json)。构建只用本地副本；`tools/verify_native_sources.py` 可离线检查，不同步整个仓库。

@@ -225,7 +225,7 @@ private data class ResourcePathFailure(val code: ManifestIssueCode, val message:
 
 object InstallManifestParser {
     /** Local Runtime API grants; browser-backed permissions remain unavailable. */
-    val EXECUTABLE_PERMISSIONS: Set<String> = setOf("storage", "alarms")
+    val EXECUTABLE_PERMISSIONS: Set<String> = setOf("storage", "alarms", "userScripts")
 
     private val json = Json {
         isLenient = false

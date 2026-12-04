@@ -1,5 +1,17 @@
 # 架构：扩展平台与宿主能力分层
 
+## Phase 4.0：用户脚本管理面与执行边界
+
+- `ManagerRepository` 是 `UserScriptsRegistry` 的唯一生产所有者，数据位于 CEM 私有 no-backup 目录。`RuntimeApiModule` 注册七个声明过的管理方法；所有方法都经过可信上下文门控、Dispatcher grant 检查和实时安装授权复核。内容脚本不能借用扩展 Worker/页面的管理权限。
+- 注册状态按扩展 ID 持久化，因此扩展升级可保留注册数据；卸载流程在禁用和清理扩展 storage 后 purge。Runtime close 只丢弃内存状态，不删除持久记录。
+- 安装授权中的 `userScripts` 仅允许调用已实现的注册/查询/配置方法。`execute` 不存在，普通 Chrome 文档身份、用户脚本阶段调度、`USER_SCRIPT` 专属隔离世界及按站点用户授权仍未实现。不得把持久化成功解释成脚本已注入。
+- Debug 的 `cemQuickJsWorker=true` opt-in 将 Worker backend 接到私有 Android `isolatedProcess` Service；Release 和默认构建继续使用 unavailable backend。宿主只通过 Messenger 传递 Worker 命令，并将已提交安装快照编码为有界 archive，经只读 `SharedMemory` 交给服务。服务核对 Binder 调用 UID、独立 Linux UID 和自身无 INTERNET 权限；模块解析仅读取内存快照，不访问扩展路径或宿主文件系统。
+- 隔离 Worker 的 ARM64 smoke 已从 CEM 自有已提交 ZIP 夹具快照经 `InstallationStore`、`InstalledWorkerSourceResolver`、`WorkerPlatform` 和 `ExtensionRuntime` 调度模块事件成功。它仍没有 `chrome.*` API RPC、Worker API 事件绑定或 Chrome 页面执行链，不能作为第三方 MV3 Worker 可用证据。
+- 安装库与用户脚本状态写盘采用临时文件、同步写入和 `ATOMIC_MOVE`；不支持原子移动时返回失败，保留旧提交，不降级为普通替换。
+- `BrowserIdentitySource` 定义未来受验证的浏览器后端须提供的联合证据：真实 WebContents 归属、稳定 Profile 分区、已附加的 Target/Session、已提交 Frame/Document、文档激活代际，以及某一安装代际的独立执行世界。`AttestedBrowserExecution` 将这组证据映射到 Runtime 的不透明文档/上下文句柄，在阶段调度及 RPC 前重验；失活、分离、换文档、上下文变化或断线时撤销。调度阶段还要由来源按实际时序独立确认。
+- 适配器默认拒绝，需要固定构建与场景的生产能力证据；当前只由 JVM 夹具使用，不从管理 IPC 接收身份断言，也不接入 Play Chrome。后端仍须证明来源独立可信，并将实际浏览器执行及失效串行化到精确 context。Runtime 调度计划本身不能授权浏览器执行。
+- 当前实现、验证和阻塞项见 [Phase 4.0 Runtime API 与真机 smoke 记录](evidence/phase40-runtime-api.md)及 [Play Chrome 宿主验收](evidence/phase40-chrome-acceptance.md)。本批没有提供普通 Chrome 执行、网络拦截或第三方扩展可用性证据。
+
 ## Phase 3.0：独立平台与宿主接入并行
 
 - [公共架构契约](PHASE3_CONTRACTS.md)定义管理进程的数据所有权，以及安装身份、授权、资源和宿主证据的边界。`contract/` 已共享 Runtime 与 RPC 身份；Java 观察仍保留不同类型，避免把浏览器对象的观测标识实际当成授权凭据。

@@ -7,10 +7,14 @@ import dev.cem.contract.ProfileKey
 import dev.cem.contract.TransportSessionId
 import dev.cem.contract.World
 import dev.cem.runtime.api.JavaScriptApiSurface
+import dev.cem.runtime.api.RuntimeApiModule
 import dev.cem.runtime.api.generated.GeneratedApiCatalog
 import dev.cem.runtime.install.InstallationStore
 import dev.cem.runtime.manifest.RunAt
+import dev.cem.runtime.scripting.UserScriptsPersistence
+import dev.cem.runtime.scripting.UserScriptsRegistry
 import dev.cem.runtime.storage.LocalStorage
+import dev.cem.runtime.storage.StorageService
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.nio.file.Files
@@ -41,10 +45,17 @@ class CompatibilityReportTest {
 
     @Test
     fun generateCompatibilityReportForRegisteredRuntimeRoutes() {
+        val storage = LocalStorage(temporary.newFolder("storage").toPath())
+        val userScripts = UserScriptsRegistry(
+            UserScriptsPersistence(Files.createDirectories(temporary.newFolder("user-scripts").toPath())),
+            access = { null },
+        )
+        val apis = RuntimeApiModule(StorageService(storage), userScripts = userScripts)
         val (methods, fixtureVerified) = ExtensionRuntime(
             InstallationStore(temporary.newFolder("installations").toPath()),
-            LocalStorage(temporary.newFolder("storage").toPath()),
+            storage,
             verifiedTimings = setOf(RunAt.DOCUMENT_IDLE),
+            apis = apis,
         ).use { it.registeredApiMethods() to verifyPlatformRoutes(it) }
         val internalRoutes = methods.filter { it.startsWith("cem.") }.sorted()
         val registrations = (methods - internalRoutes.toSet()).groupBy(JavaScriptApiSurface::schemaName)

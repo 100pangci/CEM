@@ -14,6 +14,7 @@ import dev.cem.contract.CapabilityRequirement
 import dev.cem.contract.HostCapability
 import dev.cem.contract.ProfileKey
 import dev.cem.runtime.ExtensionRuntime
+import dev.cem.runtime.api.RuntimeApiModule
 import dev.cem.runtime.manifest.RunAt
 import dev.cem.runtime.install.ExtensionDisplayMetadata
 import dev.cem.runtime.install.InstallException
@@ -41,9 +42,13 @@ import dev.cem.runtime.pages.extensionPageManager
 import dev.cem.runtime.platform.UnavailableWorkerBackend
 import dev.cem.runtime.platform.WorkerPlatform
 import dev.cem.runtime.storage.LocalStorage
+import dev.cem.runtime.storage.StorageService
+import dev.cem.runtime.scripting.UserScriptsPersistence
+import dev.cem.runtime.scripting.UserScriptsRegistry
+import dev.cem.runtime.scripting.userScriptsAccess
 import dev.cem.runtime.worker.InstalledWorkerSourceResolver
-import dev.cem.runtime.worker.WorkerBackends
 import dev.cem.runtime.worker.WorkerDispatchResult
+import dev.cem.runtime.worker.isolated.IsolatedQuickJsWorkerBackend
 import dev.cem.runtime.worker.WorkerLimits
 import dev.cem.runtime.worker.WorkerEvent
 import java.io.File
@@ -140,12 +145,24 @@ internal class ManagerRepository private constructor(private val app: Context) {
     private val importSlot = Mutex()
     private val store by lazy { InstallationStore(Files.createDirectories(File(app.noBackupFilesDir, "extensions-v1").toPath()), limits) }
     private val storage by lazy { LocalStorage(Files.createDirectories(File(app.noBackupFilesDir, "local-storage-v1").toPath())) }
+    private val userScripts by lazy {
+        UserScriptsRegistry(
+            UserScriptsPersistence(Files.createDirectories(File(app.noBackupFilesDir, "user-scripts-v1").toPath())),
+            access = { extensionId ->
+            try {
+                store.get(extensionId).userScriptsAccess()
+            } catch (_: Exception) {
+                null
+            }
+            },
+        )
+    }
     private val workerSources by lazy { InstalledWorkerSourceResolver(store) }
-    // QuickJS remains opt-in until the isolated-process backend is wired. The default never runs
-    // untrusted extension code inside the process that owns every installation and grant.
+    // QuickJS remains opt-in. When enabled, untrusted code runs only in the permissionless
+    // isolatedProcess service; the owner process passes a bounded snapshot, never a file path.
     private val runtimeHolder = lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         val backend = if (BuildConfig.CEM_QUICKJS_WORKER) {
-            WorkerBackends.native(workerSources) ?: UnavailableWorkerBackend
+            IsolatedQuickJsWorkerBackend(app.applicationContext, workerSources)
         } else {
             UnavailableWorkerBackend
         }
@@ -157,6 +174,10 @@ internal class ManagerRepository private constructor(private val app: Context) {
                 backend = backend,
                 sourcePreparer = workerSources.takeIf { BuildConfig.CEM_QUICKJS_WORKER },
                 limits = if (BuildConfig.CEM_QUICKJS_WORKER) WorkerLimits(maxWorkers = 4) else WorkerLimits(),
+            ),
+            apis = RuntimeApiModule(
+                storage = StorageService(storage),
+                userScripts = userScripts,
             ),
         )
     }

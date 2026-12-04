@@ -563,7 +563,11 @@ void TestIdleTimerRateLimit() {
   Session session;
   std::string error;
   REQUIRE(CreateAndStart(&session, R"JS(
-    for (let i = 0; i < 128; i++) setInterval(function () {}, 1);
+    for (let i = 0; i < 128; i++) {
+      setInterval(function () {
+        for (let j = 0; j < 16; j++) queueMicrotask(function () {});
+      }, 1);
+    }
   )JS", limits, &error));
   REQUIRE(session.sink->WaitStarted(3000));
   REQUIRE(session.sink->WaitExited(3000));

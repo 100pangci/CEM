@@ -21,8 +21,10 @@ import dev.cem.contract.ProfileKey
  * - [WorkerInstance.terminate] must be idempotent and may be called for a
  *   worker that already exited.
  */
-internal interface WorkerBackend {
+internal interface WorkerBackend : AutoCloseable {
     fun create(request: WorkerLaunch, listener: WorkerListener): WorkerInstance
+
+    override fun close() = Unit
 }
 
 /** Immutable identity and entry point for one worker launch. Never wire-supplied. */

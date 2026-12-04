@@ -6,6 +6,11 @@ import dev.cem.runtime.contextmenus.ContextMenusService
 import dev.cem.runtime.locale.I18nService
 import dev.cem.runtime.storage.LocalStorage
 import dev.cem.runtime.storage.StorageService
+import dev.cem.runtime.scripting.UserScriptsAccess
+import dev.cem.runtime.scripting.UserScriptsPersistence
+import dev.cem.runtime.scripting.UserScriptsRegistry
+import dev.cem.contract.ExtensionInstallation
+import dev.cem.contract.InstallationRef
 import java.nio.file.Files
 import java.util.Locale
 import kotlinx.serialization.json.JsonArray
@@ -32,6 +37,7 @@ class RuntimeApiModuleTest {
 
     private fun module(
         menus: ContextMenusService = ContextMenusService(),
+        userScripts: UserScriptsRegistry? = null,
     ): RuntimeApiModule = RuntimeApiModule(
         storage = StorageService(
             LocalStorage(Files.createDirectories(temporary.newFolder().toPath())),
@@ -44,6 +50,7 @@ class RuntimeApiModuleTest {
         action = ActionService(),
         alarms = AlarmsService(clock = { now }),
         contextMenus = menus,
+        userScripts = userScripts,
     )
 
     private fun manifest(): JsonObject = buildJsonObject {
@@ -440,6 +447,125 @@ class RuntimeApiModuleTest {
             listOf("en-US", "en"),
             value(dispatch(module, caller(), "i18n.getAcceptLanguages")).jsonArray
                 .map { it.jsonPrimitive.content },
+        )
+    }
+
+    @Test
+    fun userScriptsManagementRoutesPersistStateAndRequireTrustedAuthorizedContexts() {
+        val extensionId = "abcdefghijklmnop"
+        var access: UserScriptsAccess? = UserScriptsAccess(
+            installation = InstallationRef(ExtensionInstallation(extensionId, "installation-$extensionId"), 1),
+            enabled = true,
+            apiPermissions = setOf("userScripts"),
+        )
+        val root = Files.createDirectories(temporary.newFolder("user-scripts").toPath())
+        val registry = UserScriptsRegistry(
+            UserScriptsPersistence(root),
+            access = { requestedId -> if (requestedId == extensionId) access else null },
+        )
+        val module = module(userScripts = registry)
+        val trusted = caller(extensionId = extensionId, trusted = true)
+        val grants = setOf("userScripts")
+        fun script(code: String) = buildJsonObject {
+            put("id", "tm-main")
+            put("matches", JsonArray(listOf(JsonPrimitive("*://example.com/*"))))
+            put("js", JsonArray(listOf(buildJsonObject { put("code", code) })))
+        }
+
+        assertTrue("userScripts.register" in module.registeredMethods())
+        dispatch(
+            module,
+            trusted,
+            "userScripts.register",
+            JsonArray(listOf(JsonArray(listOf(script("globalThis.tm = 1"))))),
+            grants,
+        )
+        assertEquals(
+            "globalThis.tm = 1",
+            value(dispatch(module, trusted, "userScripts.getScripts", granted = grants))
+                .jsonArray.single().jsonObject["js"]!!.jsonArray.single().jsonObject["code"]!!.jsonPrimitive.content,
+        )
+
+        dispatch(
+            module,
+            trusted,
+            "userScripts.update",
+            JsonArray(listOf(JsonArray(listOf(script("globalThis.tm = 2"))))),
+            grants,
+        )
+        assertEquals(
+            "globalThis.tm = 2",
+            value(dispatch(module, trusted, "userScripts.getScripts", granted = grants))
+                .jsonArray.single().jsonObject["js"]!!.jsonArray.single().jsonObject["code"]!!.jsonPrimitive.content,
+        )
+
+        dispatch(
+            module,
+            trusted,
+            "userScripts.configureWorld",
+            JsonArray(listOf(buildJsonObject {
+                put("worldId", "tm-world")
+                put("messaging", false)
+            })),
+            grants,
+        )
+        assertEquals(
+            "tm-world",
+            value(dispatch(module, trusted, "userScripts.getWorldConfigurations", granted = grants))
+                .jsonArray.single().jsonObject["worldId"]!!.jsonPrimitive.content,
+        )
+        dispatch(
+            module,
+            trusted,
+            "userScripts.resetWorldConfiguration",
+            JsonArray(listOf(JsonPrimitive("tm-world"))),
+            grants,
+        )
+        assertTrue(
+            value(dispatch(module, trusted, "userScripts.getWorldConfigurations", granted = grants))
+                .jsonArray.isEmpty(),
+        )
+
+        dispatch(
+            module,
+            trusted,
+            "userScripts.unregister",
+            JsonArray(listOf(buildJsonObject {
+                put("ids", JsonArray(listOf(JsonPrimitive("tm-main"))))
+            })),
+            grants,
+        )
+        assertTrue(value(dispatch(module, trusted, "userScripts.getScripts", granted = grants)).jsonArray.isEmpty())
+        assertEquals(
+            "API_UNAVAILABLE",
+            dispatchRejection(module, trusted, "userScripts.execute", granted = grants),
+        )
+        val contextAwareDispatcher = ApiDispatcher(
+            module.routes(),
+            contextAllows = module::contextAllows,
+            hasGrant = { _, permission -> permission in grants },
+        )
+        val untrustedWire = buildJsonObject {
+            put("method", "userScripts.getScripts")
+            put("args", JsonArray(emptyList()))
+        }.toString()
+        assertEquals(
+            ApiErrors.PERMISSION_DENIED,
+            contextAwareDispatcher.dispatch(
+                caller(extensionId = extensionId),
+                untrustedWire,
+                { code -> code },
+            ) { _, _, _ -> "unexpected" },
+        )
+        assertEquals(
+            ApiErrors.PERMISSION_DENIED,
+            dispatchRejection(module, trusted, "userScripts.getScripts", granted = emptySet()),
+        )
+
+        access = access?.copy(enabled = false)
+        assertEquals(
+            ApiErrors.PERMISSION_DENIED,
+            apiFailure { dispatch(module, trusted, "userScripts.getScripts", granted = grants) },
         )
     }
 

@@ -43,7 +43,7 @@ import kotlinx.serialization.json.JsonPrimitive
  * `WORKER_BACKEND_UNAVAILABLE`.
  */
 internal class WorkerPlatform(
-    backend: WorkerBackend = UnavailableWorkerBackend,
+    private val backend: WorkerBackend = UnavailableWorkerBackend,
     clock: WorkerClock = SteadyWorkerClock,
     private val scheduler: WorkerScheduler = ExecutorWorkerScheduler(),
     private val resolver: (InstalledExtension) -> String? = BackgroundWorkerResolver::resolve,
@@ -132,6 +132,7 @@ internal class WorkerPlatform(
         if (closed) return
         closed = true
         manager.close()
+        runCatching { backend.close() }
         (scheduler as? AutoCloseable)?.let { runCatching { it.close() } }
     }
 }

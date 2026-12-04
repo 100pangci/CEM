@@ -38,6 +38,7 @@ import dev.cem.runtime.storage.StorageArea
 import dev.cem.runtime.storage.StoragePartition
 import dev.cem.runtime.storage.StorageQuotaExceededException
 import dev.cem.runtime.storage.StorageService
+import dev.cem.runtime.scripting.UserScriptsResult
 import dev.cem.runtime.worker.ScheduledTask
 import dev.cem.runtime.worker.WorkerDispatchRejection
 import dev.cem.runtime.worker.WorkerDispatchResult
@@ -225,6 +226,10 @@ internal class ExtensionRuntime(
         // Revoke first. On cleanup failure the installation stays disabled and removal can be retried.
         setEnabled(id, false)
         apis.storage.purgeExtension(id)
+        when (val result = apis.userScripts?.purge(id)) {
+            null, is UserScriptsResult.Success -> Unit
+            is UserScriptsResult.Failure -> throw IOException("userScripts state could not be removed: ${result.message}")
+        }
         registry.uninstall(id)
         installed.remove(id)
     }
@@ -651,6 +656,7 @@ internal class ExtensionRuntime(
         portsByToken.clear()
         apis.storage.clearSessionData()
         apis.alarms.clearAllData()
+        apis.userScripts?.close()
         alarmTask?.cancel()
         alarmTask = null
         installed.keys.toList().forEach(platform::invalidateExtension)

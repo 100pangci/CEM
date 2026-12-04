@@ -235,8 +235,8 @@ class InstallManifestParserTest {
         assertNotNull(manifest.declaredContentScripts[2].executable)
         assertNull(feature(manifest, "$.content_scripts[2].match_about_blank"))
 
-        assertEquals(setOf("storage"), manifest.executablePermissions)
-        assertEquals(setOf("storage"), manifest.runtimeManifest.permissions)
+        assertEquals(setOf("storage", "userScripts"), manifest.executablePermissions)
+        assertEquals(setOf("storage", "userScripts"), manifest.runtimeManifest.permissions)
 
         assertHas(manifest, "$.permissions[0]", ManifestSupport.UNSUPPORTED)
         assertHas(manifest, "$.host_permissions[0]", ManifestSupport.UNSUPPORTED)
@@ -261,7 +261,7 @@ class InstallManifestParserTest {
         assertEquals("5.5.1", manifest.version.text)
         assertTrue(manifest.declaredContentScripts.isEmpty())
         assertTrue(manifest.executableContentScripts.isEmpty())
-        assertEquals(setOf("storage", "alarms"), manifest.executablePermissions)
+        assertEquals(setOf("storage", "alarms", "userScripts"), manifest.executablePermissions)
 
         assertHas(manifest, "$.permissions[2]", ManifestSupport.UNSUPPORTED) // tabs
         assertHas(manifest, "$.permissions[9]", ManifestSupport.UNKNOWN) // chrome://favicon/

@@ -8,12 +8,18 @@
 
 - 常规 APK：保持设备解锁；装包后运行 `tests/android-manager-smoke.py`。重新打开 CEM，从系统选择器导入用 `python -I tests/make-signed-crx-fixture.py <新的输出文件>` 生成的 CRX3；预览应显示本地签名来源，取消不写入，确认后新装默认禁用。诊断导出 `runtime.nativeCrxIdSelfTest` 是固定输入的真实 JNI 核对。
 - **不要对需要保留数据的正式 `dev.cem.probe` 运行 Gradle `connectedDebugAndroidTest`。** 2026-12-03 的一次运行后，正式包和 `/data/user/0/dev.cem.probe` 均不在设备上；Gradle XML 显示 0 tests。该应用 `allowBackup=false`，安装库位于 `noBackupFilesDir`，重装无法自动恢复；此前两款已启用扩展的私有记录和授权已丢失。正式包目标的 AndroidTest 只应在可丢弃设备/数据上使用。
-- Phase 3.2 默认使用独立烟测包：运行 `./gradlew --no-daemon -PcemIsolatedSmoke=true assembleDeviceSmoke assembleDeviceSmokeAndroidTest`，手动安装 `app/build/outputs/apk/deviceSmoke/app-deviceSmoke.apk` 和 `app/build/outputs/apk/androidTest/deviceSmoke/app-deviceSmoke-androidTest.apk`，再直接执行 `adb shell am instrument -w -r dev.cem.probe.smoke.test/dev.cem.tests.InstallationSmoke`。目标为 `dev.cem.probe.smoke`，没有 Xposed 模块元数据、管理 Provider 或启动入口，不访问正式扩展库，也不启动 Chrome。加 `-e fetchPublic true -e auditStoreTargets true` 可测试公开小样本 Runtime 提交和两款原版扩展安装预览；`REJECTED` 只表示验签后被安装条件拒绝，`READY` 只表示可生成预览。页面 UI smoke 需设备解锁后加 `-e verifyPages true`；锁屏时跳过，不用 ADB 解锁。仅卸载本轮新装的两个 `.smoke` 测试包。
-- 普通 `debug` instrumentation 仍可在一次性测试设备上通过手动安装 APK 后直接运行 `adb shell am instrument -w -r dev.cem.probe.test/dev.cem.tests.InstallationSmoke`；不要使用 Gradle connected 任务作用于需要保留数据的正式 CEM 包。
+- Phase 4.0 使用独立烟测包：运行 `./gradlew --no-daemon -PcemIsolatedSmoke=true -PcemQuickJsWorker=true assembleDeviceSmoke assembleDeviceSmokeAndroidTest`，手动安装 `app/build/outputs/apk/deviceSmoke/app-deviceSmoke.apk` 和 `app/build/outputs/apk/androidTest/deviceSmoke/app-deviceSmoke-androidTest.apk`，再直接执行 `adb shell am instrument -w -r dev.cem.probe.smoke.test/dev.cem.tests.InstallationSmoke`。目标为 `dev.cem.probe.smoke`，没有 Xposed 模块元数据、管理 Provider 或启动入口，不访问正式扩展库，也不启动 Chrome。加 `-e fetchPublic true -e auditStoreTargets true` 可测试公开小样本 Runtime 提交和两款原版扩展安装预览；`REJECTED` 只表示验签后被安装条件拒绝，`READY` 只表示可生成预览。页面 UI smoke 需设备解锁后加 `-e verifyPages true`；锁屏时跳过，不用 ADB 解锁。仅卸载本轮新装的两个 `.smoke` 测试包。
+- 常规 `debug` AndroidTest APK 仅作构建验证；可能清理数据的 instrumentation 一律改用 `dev.cem.probe.smoke`。正式 CEM 只允许同签名覆盖升级，不运行 `connectedDebugAndroidTest`。
 - Chrome 内商店安装：在普通标签页打开官方扩展详情，通过三点菜单进入 **扩展程序 → 安装**。核对扩展 ID 已预填，点击 **获取并预览** 后仍停留在 Chrome。核对官方来源、版本、站点范围及权限。取消不得写入；再次获取并确认后，Chrome 面板应出现同一扩展，初始开关关闭。在非商店页面打开同一界面应为空，可手动粘贴官方链接或 ID。商店无包或网络错误应显示错误。验证结束后只卸载本轮新增的夹具。
 - 排查商店下载：扩展详情页由 Chrome 打开，但安装包由 CEM 下载。页面能打开不代表 CEM 能访问官方分发域名。`STORE_DNS` 为解析失败，`STORE_TIMEOUT` 为连接或读取超时，`STORE_TLS` 为安全连接失败，`STORE_NETWORK` 为其他网络 I/O。上面的测试命令可加 `-e compareNetwork true`，以 CEM UID 对比默认 HTTPS、活动网络、系统配置的本地 HTTP 代理；仅输出状态及公共样本版本，不记录地址或个人数据，不修改系统网络或 Chrome 设置。
 - 独立 CEM 商店更新：从扩展页发起检查，预览中核对既有授权与新增权限。检查同版本、撤架、未提供 Android 包和来源替换失败时保留现有版本。
 - CDP：仅专用授权设备构建 `./gradlew --no-daemon assembleDebug -PcemCdpLab=true`。启用既有 CEM Chrome 作用域，在已运行且自身 DevTools 原本可用的目标 Chrome 三点菜单打开扩展面板，自愿点按 **运行隔离执行实验**。不添加 `adb forward`，不修改 Chrome 设置；若旧模块还在进程中，让用户在保存网页输入后重启 Chrome。`PASSED` 要求固定临时顶层夹具的首脚本、刷新及加载后的隔离世界 `fixture.echo` 往返均通过；主世界不得获得绑定或回复函数，权限门须拒绝主世界及撤权后的重放，前后须确认同一 frame 和 loader。这不是 Runtime、第三方扩展、任意标签或弹窗通过。结束后恢复常规 APK。
+
+## Phase 4.0：Chrome DNR 服务端验收（当前生产仍阻塞）
+
+先确认待验收浏览器构建提供**已验证并授权**的 Chrome 请求入口，且真实扩展已接入该入口。`python -I tests/dnr-http-acceptance.py --port 0` 只在回环地址启动独立验收源站，输出 `baseline`、`enabled`、`disabled` 三个一次性 URL。只在专用测试会话中按顺序打开，分别使用无测试规则、启用仅拦截 `/cem-dnr/candidate/` 的测试规则、禁用测试扩展三种状态。每轮等待页面标记完成，再进入下一轮；保留观察窗口记录迟到请求，最后结束源站并保存聚合 JSON。
+
+`expected-arrivals` 必须同时满足：三轮页面与未命中的对照请求都抵达，命中候选仅在启用轮未抵达，禁用轮重新抵达。还须另有证据证明请求来自同一目标 Chrome 会话且扩展状态确实切换；源站报告本身不认证浏览器或规则。不要使用 CEM 自身 HTTP 客户端、VPN 或 DOM 隐藏替代。没有受验证 Chrome 请求入口时只运行 `python -I tests/test_dnr_http_acceptance.py -v` 验证源站逻辑，生产验收标为阻塞。
 
 ## Phase 1.5：管理 App、Chrome 菜单和 IPC
 
@@ -47,7 +53,7 @@ python -I tests/android-host-lab.py "$SERIAL" --token-file artifacts/phase05-loc
 
 夹具用单个 `adb reverse`，结束时撤销，可手动关闭夹具标签。检查 JSON 的 7 个页侧检查和 14 项回调结果；`different_renderer=false` 是跨站 frame 同进程，不算 OOPIF。不要分享 token、opt-in APK、设备序号或原始日志。结束后不带 token 重建、安装常规模块并冷启动，或在管理器停用模块。
 
-独立的官方 CDP 测试要求 Chrome 已启动、Node.js 24+，不使用上述 APK 的执行开关：
+独立的官方 CDP 测试要求 Chrome 已启动、Node.js 24+，不使用上述 APK 的执行开关。只确认浏览器端点和协议版本时，先运行 `node tests/android-cdp-lab.mjs "$SERIAL" --browser-entry`；该模式不枚举、附加或创建任何页面，也不开 reverse。`/json/version` 不可达就停止，不尝试启动调试服务或更改设置。页面夹具模式另外要求设备解锁：
 
 ```sh
 node tests/android-cdp-lab.mjs "$SERIAL"

@@ -65,6 +65,8 @@ class InstallationSmoke : Instrumentation() {
             log.appendLine("localSignedCrxLocalizedDisplay=PASSED")
             WorkerSmoke.run(targetContext.cacheDir.toPath())
             log.appendLine("quickJsRuntimeSnapshotModuleAndEvent=PASSED")
+            WorkerSmoke.runIsolatedProcess(targetContext)
+            log.appendLine("isolatedProcessQuickJsModuleAndEvent=PASSED")
             if (verifyPages) {
                 ExtensionPageSmoke.run(this)
                 log.appendLine("webViewFixturePopupOptionsHtmlCssAndJavaScript=PASSED")

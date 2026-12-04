@@ -35,17 +35,31 @@ internal class WorkerScript(
     val name: String,
     val isModule: Boolean = false,
     val moduleResolver: WorkerModuleResolver? = null,
+    moduleSources: Map<String, ByteArray> = emptyMap(),
 ) {
-    private val sourceBytes = bytes.copyOf()
+    private val sourceBytes = bytes.also {
+        require(it.size <= MAX_SOURCE_BYTES) { "worker script is too large" }
+    }.copyOf()
+    private val moduleSourceBytes = run {
+        require(isModule || moduleSources.isEmpty()) { "classic workers cannot have module sources" }
+        require(moduleSources.size <= MAX_MODULES) { "worker module graph has too many files" }
+        require(moduleSources.values.sumOf { it.size.toLong() } <= MAX_MODULE_GRAPH_BYTES) {
+            "worker module graph is too large"
+        }
+        moduleSources.mapValues { (_, source) -> source.copyOf() }
+    }
     val bytes: ByteArray get() = sourceBytes.copyOf()
     val byteCount: Int get() = sourceBytes.size
 
     init {
-        require(sourceBytes.size <= MAX_SOURCE_BYTES) { "worker script is too large" }
         require(name.length in 1..MAX_NAME_CHARS) { "worker script name is invalid" }
         require(name.none(Char::isISOControl)) { "worker script name contains controls" }
         require(isModule || moduleResolver == null) { "classic workers cannot have a module resolver" }
     }
+
+    /** A defensive snapshot for a bounded cross-process worker source handoff. */
+    fun moduleSourcesSnapshot(): Map<String, ByteArray> =
+        moduleSourceBytes.mapValues { (_, source) -> source.copyOf() }
 
     fun resolveModule(canonicalPath: String): ByteArray? = moduleResolver?.resolve(canonicalPath)
 
@@ -53,6 +67,8 @@ internal class WorkerScript(
 
     companion object {
         const val MAX_SOURCE_BYTES: Int = 2 * 1024 * 1024
+        const val MAX_MODULES: Int = 128
+        const val MAX_MODULE_GRAPH_BYTES: Long = 2L * 1024 * 1024
         const val MAX_NAME_CHARS: Int = 128
     }
 }

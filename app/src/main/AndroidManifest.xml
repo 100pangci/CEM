@@ -51,6 +51,12 @@
             android:exported="true"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
+        <service
+            android:name="dev.cem.runtime.worker.isolated.IsolatedQuickJsWorkerService"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":cem_worker" />
+
         <provider
             android:name="dev.cem.manager.HostProvider"
             android:authorities="${applicationId}.host"

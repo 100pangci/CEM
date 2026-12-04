@@ -214,6 +214,44 @@ class RuntimeExecutionBridgeTest {
     }
 
     @Test
+    fun sameUrlInAnotherFrameAndAfterReloadDoesNotReuseAnEndpoint() {
+        newRuntime().use { runtime ->
+            RuntimeExecutionBridge(runtime) { profile }.use { bridge ->
+                val extension = runtime.installZip(fixtureZip(), setOf("storage"))
+                runtime.setEnabled(extension.id, true)
+                val first = newIdentity()
+                val other = first.copy(frame = UUID.randomUUID().toString(), document = UUID.randomUUID().toString())
+                val reloaded = first.copy(document = UUID.randomUUID().toString())
+                fun openEndpoint(id: Identity): String {
+                    bridge.openDocument(id.session, id.profile, id.frame, id.document, "http://localhost/first.html", true, false)
+                    return bridge.phase(id.session, id.profile, id.frame, id.document, RunAt.DOCUMENT_IDLE.wireName)
+                        .batches.single().endpoint
+                }
+                val firstEndpoint = openEndpoint(first)
+                val otherEndpoint = openEndpoint(other)
+                val oldContext = UUID.randomUUID().toString()
+                val otherContext = UUID.randomUUID().toString()
+                assertTrue(bridge.bind(firstEndpoint, oldContext))
+                assertTrue(bridge.bind(otherEndpoint, otherContext))
+
+                val reloadedEndpoint = openEndpoint(reloaded)
+                assertEquals(3, setOf(firstEndpoint, otherEndpoint, reloadedEndpoint).size)
+                val request = """{"method":"storage.local.get","args":[]}"""
+                val old = org.junit.Assert.assertThrows(RuntimeExecutionFailure::class.java) {
+                    bridge.dispatch(firstEndpoint, oldContext, request)
+                }
+                assertEquals("ENDPOINT_UNKNOWN", old.code)
+                assertEquals("{}", Json.parseToJsonElement(bridge.dispatch(otherEndpoint, otherContext, request).wire)
+                    .jsonObject["value"].toString())
+                val newContext = UUID.randomUUID().toString()
+                assertTrue(bridge.bind(reloadedEndpoint, newContext))
+                assertEquals("{}", Json.parseToJsonElement(bridge.dispatch(reloadedEndpoint, newContext, request).wire)
+                    .jsonObject["value"].toString())
+            }
+        }
+    }
+
+    @Test
     fun bridgeRelaysMessagesPortsAndRuntimeEventsThroughOpaqueHandles() {
         val runtime = newRuntime()
         val bridge = RuntimeExecutionBridge(runtime) { _ -> profile }

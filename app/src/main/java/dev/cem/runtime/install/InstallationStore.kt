@@ -8,7 +8,6 @@ import java.io.IOException
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
-import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.CopyOption
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.FileVisitResult
@@ -1284,19 +1283,10 @@ internal class InstallationStore(
         } else {
             arrayOf(StandardCopyOption.ATOMIC_MOVE)
         }
-        try {
-            Files.move(source, target, *atomicOptions)
-            return
-        } catch (_: AtomicMoveNotSupportedException) {
-            // Fall through to a non-atomic same-filesystem move.
-        } catch (_: UnsupportedOperationException) {
-            // Same as above.
-        }
-        if (replace) {
-            Files.move(source, target, StandardCopyOption.REPLACE_EXISTING)
-        } else {
-            Files.move(source, target)
-        }
+        // Installation and state updates are transactions. Falling back to a regular move could
+        // expose a missing or partially replaced state file after a crash, so unsupported atomic
+        // moves fail closed and leave the previous committed revision intact.
+        Files.move(source, target, *atomicOptions)
     }
 
     private fun corruptState(message: String, cause: Throwable? = null): InstallException =

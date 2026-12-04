@@ -21,6 +21,7 @@ internal object ApiErrors {
     const val LIMIT_EXCEEDED = "LIMIT_EXCEEDED"
     const val PERMISSION_DENIED = "PERMISSION_DENIED"
     const val INVALID_ARGUMENTS = "INVALID_ARGUMENTS"
+    const val STORAGE_ERROR = "STORAGE_ERROR"
 }
 
 internal fun JsonElement.stringOrNull(): String? =

@@ -106,3 +106,5 @@ jobs:
           node --test tests/content-api-test.mjs
       - name: Validate Android fixture runner syntax
         run: python3 -I -m py_compile tests/android-host-lab.py tests/android-lifecycle-lab.py tests/android-manager-smoke.py tests/android-adaptive-menu-smoke.py
+      - name: Verify the DNR acceptance origin with loopback HTTP
+        run: python3 -I tests/test_dnr_http_acceptance.py -v

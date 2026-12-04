@@ -1,0 +1,226 @@
+package dev.cem.runtime.worker.isolated
+
+import android.Manifest
+import android.app.Service
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.os.Message
+import android.os.Messenger
+import android.os.Process
+import android.os.SharedMemory
+import dev.cem.contract.ExtensionInstallation
+import dev.cem.contract.InstallationRef
+import dev.cem.contract.ProfileKey
+import dev.cem.runtime.worker.NativeWorkerEngine
+import dev.cem.runtime.worker.WorkerEvent
+import dev.cem.runtime.worker.WorkerEventOutcome
+import dev.cem.runtime.worker.WorkerLaunch
+import dev.cem.runtime.worker.WorkerListener
+import dev.cem.runtime.worker.WorkerSourceArchive
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/** QuickJS host whose Linux UID is isolated from CEM storage, grants and network permissions. */
+internal class IsolatedQuickJsWorkerService : Service() {
+    private data class Session(val engine: dev.cem.runtime.worker.WorkerEngineHandle)
+
+    private val sessions = ConcurrentHashMap<String, Session>()
+    private lateinit var handlerThread: HandlerThread
+    private lateinit var endpoint: Messenger
+
+    override fun onCreate() {
+        super.onCreate()
+        handlerThread = HandlerThread("cem-isolated-worker-ipc").apply { start() }
+        endpoint = Messenger(Handler(handlerThread.looper, ::handleMessage))
+    }
+
+    override fun onBind(intent: android.content.Intent?): IBinder = endpoint.binder
+
+    override fun onStartCommand(intent: android.content.Intent?, flags: Int, startId: Int): Int = START_NOT_STICKY
+
+    override fun onDestroy() {
+        sessions.values.forEach { runCatching { it.engine.terminate() } }
+        sessions.clear()
+        if (::handlerThread.isInitialized) handlerThread.quitSafely()
+        super.onDestroy()
+    }
+
+    private fun handleMessage(message: Message): Boolean {
+        if (!isOwnerProcess(message.sendingUid)) return true
+        when (message.what) {
+            IsolatedWorkerProtocol.START -> start(message)
+            IsolatedWorkerProtocol.DELIVER -> deliver(message)
+            IsolatedWorkerProtocol.TERMINATE -> terminate(message)
+        }
+        return true
+    }
+
+    private fun start(message: Message) {
+        val callback = message.replyTo ?: return
+        val data = message.data ?: Bundle.EMPTY
+        val sessionId = data.getString(IsolatedWorkerProtocol.KEY_SESSION).orEmpty()
+        if (!isSessionId(sessionId)) return startFailed(callback, sessionId, "worker session id is invalid")
+        if (!isSandboxed()) return startFailed(callback, sessionId, "isolated worker process policy is unavailable")
+        if (!NativeWorkerEngine.isAvailable) {
+            return startFailed(callback, sessionId, NativeWorkerEngine.failureReason ?: "native worker is unavailable")
+        }
+        if (sessions.containsKey(sessionId)) return startFailed(callback, sessionId, "worker session already exists")
+
+        val sourceMemory = getSourceMemory(data)
+            ?: return startFailed(callback, sessionId, "worker source handoff is unavailable")
+        val archive = try {
+            readSource(sourceMemory)
+        } catch (_: Exception) {
+            return startFailed(callback, sessionId, "worker source handoff is invalid")
+        } finally {
+            runCatching { sourceMemory.close() }
+        }
+        val script = try {
+            WorkerSourceArchive.decode(archive)
+        } catch (_: Exception) {
+            return startFailed(callback, sessionId, "worker source snapshot is invalid")
+        }
+        val request = try {
+            val extensionId = data.boundedString(IsolatedWorkerProtocol.KEY_EXTENSION_ID, 128)
+            val installationId = data.boundedString(IsolatedWorkerProtocol.KEY_INSTALLATION_ID, 256)
+            val generation = data.getLong(IsolatedWorkerProtocol.KEY_GENERATION, -1L)
+            val profile = data.boundedString(IsolatedWorkerProtocol.KEY_PROFILE, 512)
+            val entryPoint = data.boundedString(IsolatedWorkerProtocol.KEY_ENTRY_POINT, 128)
+            val incognito = data.getBoolean(IsolatedWorkerProtocol.KEY_INCOGNITO, true)
+            require(generation >= 0L && !incognito && entryPoint == script.name)
+            WorkerLaunch(
+                InstallationRef(ExtensionInstallation(extensionId, installationId), generation),
+                ProfileKey(profile),
+                entryPoint,
+            )
+        } catch (_: Exception) {
+            return startFailed(callback, sessionId, "worker launch identity is invalid")
+        }
+
+        val listener = object : WorkerListener {
+            override fun onStarted() = send(callback, IsolatedWorkerProtocol.STARTED, sessionId)
+
+            override fun onStartFailed(reason: String) =
+                startFailed(callback, sessionId, reason)
+
+            override fun onEventSettled(eventId: Long, outcome: WorkerEventOutcome) {
+                val code = when (outcome) {
+                    WorkerEventOutcome.Completed -> 0
+                    is WorkerEventOutcome.RetryableFailure -> 1
+                    is WorkerEventOutcome.PermanentFailure -> 2
+                }
+                val reason = when (outcome) {
+                    WorkerEventOutcome.Completed -> ""
+                    is WorkerEventOutcome.RetryableFailure -> outcome.reason
+                    is WorkerEventOutcome.PermanentFailure -> outcome.reason
+                }
+                send(callback, IsolatedWorkerProtocol.EVENT_SETTLED, sessionId) {
+                    putLong(IsolatedWorkerProtocol.KEY_EVENT_ID, eventId)
+                    putInt(IsolatedWorkerProtocol.KEY_OUTCOME, code)
+                    putString(IsolatedWorkerProtocol.KEY_REASON, reason.take(IsolatedWorkerProtocol.MAX_REASON_CHARS))
+                }
+            }
+
+            override fun onExited(reason: String) = send(callback, IsolatedWorkerProtocol.EXITED, sessionId) {
+                putString(IsolatedWorkerProtocol.KEY_REASON, reason.take(IsolatedWorkerProtocol.MAX_REASON_CHARS))
+            }
+        }
+        val engine = try {
+            NativeWorkerEngine.open(request, script, listener)
+        } catch (_: Exception) {
+            return startFailed(callback, sessionId, "native worker could not be opened")
+        }
+        if (sessions.putIfAbsent(sessionId, Session(engine)) != null) {
+            runCatching { engine.terminate() }
+            return startFailed(callback, sessionId, "worker session already exists")
+        }
+        try {
+            engine.start()
+        } catch (_: Exception) {
+            sessions.remove(sessionId)
+            runCatching { engine.terminate() }
+            startFailed(callback, sessionId, "native worker could not be started")
+        }
+    }
+
+    private fun deliver(message: Message) {
+        val data = message.data ?: return
+        val sessionId = data.getString(IsolatedWorkerProtocol.KEY_SESSION).orEmpty()
+        val session = sessions[sessionId] ?: return
+        val eventId = data.getLong(IsolatedWorkerProtocol.KEY_EVENT_ID, -1L)
+        val name = data.boundedStringOrNull(IsolatedWorkerProtocol.KEY_EVENT_NAME, 128)
+        val payload = data.boundedStringOrNull(IsolatedWorkerProtocol.KEY_EVENT_PAYLOAD, MAX_EVENT_PAYLOAD_CHARS)
+        if (eventId < 0L || name.isNullOrEmpty() || name.any(Char::isISOControl) || payload == null) return
+        runCatching { session.engine.deliver(eventId, WorkerEvent(name, payload)) }
+    }
+
+    private fun terminate(message: Message) {
+        val sessionId = message.data?.getString(IsolatedWorkerProtocol.KEY_SESSION).orEmpty()
+        sessions.remove(sessionId)?.let { runCatching { it.engine.terminate() } }
+    }
+
+    private fun isOwnerProcess(sendingUid: Int): Boolean {
+        val ownerUid = runCatching { packageManager.getApplicationInfo(packageName, 0).uid }.getOrNull()
+        return ownerUid != null && sendingUid == ownerUid
+    }
+
+    private fun isSandboxed(): Boolean {
+        val ownerUid = runCatching { packageManager.getApplicationInfo(packageName, 0).uid }.getOrNull()
+            ?: return false
+        return Process.myUid() != ownerUid && checkSelfPermission(Manifest.permission.INTERNET) != PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun getSourceMemory(data: Bundle): SharedMemory? {
+        @Suppress("DEPRECATION")
+        return data.getParcelable(IsolatedWorkerProtocol.KEY_SOURCE) as? SharedMemory
+    }
+
+    private fun readSource(memory: SharedMemory): ByteArray {
+        val size = memory.size
+        require(size in 1..(2 * 1024 * 1024 + 32 * 1024))
+        val mapped = memory.mapReadOnly()
+        return try {
+            require(mapped.remaining() == size)
+            ByteArray(size).also(mapped::get)
+        } finally {
+            SharedMemory.unmap(mapped)
+        }
+    }
+
+    private fun startFailed(callback: Messenger, sessionId: String, reason: String) =
+        send(callback, IsolatedWorkerProtocol.START_FAILED, sessionId) {
+            putString(IsolatedWorkerProtocol.KEY_REASON, reason.take(IsolatedWorkerProtocol.MAX_REASON_CHARS))
+        }
+
+    private fun send(callback: Messenger, code: Int, sessionId: String, data: Bundle.() -> Unit = {}) {
+        val reply = Message.obtain(null, code).apply {
+            this.data = Bundle().apply {
+                putString(IsolatedWorkerProtocol.KEY_SESSION, sessionId)
+                data()
+            }
+        }
+        runCatching { callback.send(reply) }
+    }
+
+    private fun Bundle.boundedString(key: String, maxChars: Int): String =
+        boundedStringOrNull(key, maxChars)?.takeIf { it.isNotEmpty() }
+            ?: throw IllegalArgumentException("invalid worker field")
+
+    private fun Bundle.boundedStringOrNull(key: String, maxChars: Int): String? =
+        getString(key)?.takeIf { value ->
+            value.length in 1..maxChars && value.none(Char::isISOControl)
+        }
+
+    private fun isSessionId(value: String): Boolean = try {
+        value.length == 36 && UUID.fromString(value).toString() == value
+    } catch (_: IllegalArgumentException) {
+        false
+    }
+
+    companion object {
+        private const val MAX_EVENT_PAYLOAD_CHARS = 65_536
+    }
+}

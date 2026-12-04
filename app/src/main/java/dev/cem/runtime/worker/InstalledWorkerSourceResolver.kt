@@ -94,7 +94,13 @@ internal class InstalledWorkerSourceResolver(
             null
         }
         return try {
-            WorkerScript(entry, prepared.entryPoint, prepared.isModule, moduleResolver)
+            WorkerScript(
+                entry,
+                prepared.entryPoint,
+                prepared.isModule,
+                moduleResolver,
+                moduleSources = if (prepared.isModule) prepared.files else emptyMap(),
+            )
         } catch (_: IllegalArgumentException) {
             null
         }

@@ -6,6 +6,7 @@ import dev.cem.runtime.contextmenus.ContextMenusService
 import dev.cem.runtime.locale.I18nService
 import dev.cem.runtime.storage.StorageArea
 import dev.cem.runtime.storage.StorageService
+import dev.cem.runtime.scripting.UserScriptsRegistry
 
 /** Domain services and context restrictions shared by the authoritative ExtensionRuntime. */
 internal class RuntimeApiModule(
@@ -15,6 +16,7 @@ internal class RuntimeApiModule(
     val action: ActionService = ActionService(),
     val alarms: AlarmsService = AlarmsService(),
     val contextMenus: ContextMenusService = ContextMenusService(),
+    val userScripts: UserScriptsRegistry? = null,
 ) {
     fun routes(): List<ApiRoute<ExtensionApiCaller>> = buildList {
         addAll(storageApiRoutes(storage))
@@ -23,6 +25,7 @@ internal class RuntimeApiModule(
         addAll(actionApiRoutes(action))
         addAll(alarmsApiRoutes(alarms))
         addAll(contextMenusApiRoutes(contextMenus))
+        userScripts?.let { addAll(userScriptsApiRoutes(it)) }
     }
 
     /** Content script access does not inherit trusted extension-page or worker authority. */
@@ -36,6 +39,6 @@ internal class RuntimeApiModule(
     fun registeredMethods(): Set<String> = routes().mapTo(linkedSetOf()) { it.method }
 
     private companion object {
-        val trustedNamespaces = setOf("action", "alarms", "contextMenus")
+        val trustedNamespaces = setOf("action", "alarms", "contextMenus", "userScripts")
     }
 }

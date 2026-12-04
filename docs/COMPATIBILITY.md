@@ -2,15 +2,28 @@
 
 术语：**通过**须附对应运行环境；**未验证**表示没有对应环境证据；**未实现**表示没有对外实现；**非目标**不做兼容承诺。源码声明不进入“通过”栏。
 
+## Phase 4.0 起步 · 当前状态（2026-12-03）
+
+| 能力 | 当前状态 | 验收边界 |
+|---|---|---|
+| `userScripts` 管理 API | 7 个持久化 Dispatcher handler 已注册；要求可信上下文、实时安装授权及 `userScripts` grant | 覆盖 `register`、`update`、`unregister`、`getScripts`、`configureWorld`、`getWorldConfigurations`、`resetWorldConfiguration`。`execute` 未注册；没有脚本阶段调度、USER_SCRIPT 执行世界或普通 Chrome 文档授权。 |
+| `userScripts` 状态数据 | JVM 回归通过；生产使用 CEM 私有 no-backup 目录 | 更新保留注册记录；卸载 purge；原子移动不可用时写入失败关闭。未验证 Chrome 重启后的扩展调用或实际脚本运行。 |
+| 隔离真机 smoke | Android 17 / API 37 / ARM64 专用 `dev.cem.probe.smoke` Instrumentation 通过 | CEM 自有 CRX、隔离 Worker、Popup/Options 页面夹具通过；不是第三方扩展或原版 Chrome 执行证据。 |
+| QuickJS Android Worker | `cemQuickJsWorker=true` 实验 opt-in；ARM64 isolatedProcess smoke 通过 | 已提交安装快照经 `ExtensionRuntime` 调度静态模块事件；服务 UID 与 CEM 不同且无 INTERNET 权限，源码经只读 SharedMemory 交付。无 `chrome.*` RPC、完整 Worker API 或 Chrome 事件绑定。 |
+| 普通 Chrome 与网络后端 | 未通过验收，生产 gate 关闭 | 普通标签身份链和 Chrome DNR Network Service 请求拦截仍缺失；真实网络验收须观察受控服务器请求是否到达。 |
+
+详见 [Phase 4.0 Runtime API 与真机 smoke 记录](evidence/phase40-runtime-api.md)及 [Play Chrome 宿主验收关卡](evidence/phase40-chrome-acceptance.md)。
+
+
 ## Phase 3.2 · Runtime 集成状态（2026-12-03）
 
 | 能力 | 当前状态 | 证据与边界 |
 |---|---|---|
-| 正式 Runtime API | JVM 回归通过；Chrome Host 未接通 | `ExtensionRuntime` 使用单一 `RuntimeApiModule` 路由集合，覆盖 Storage、Runtime、I18n、Action、Alarms、ContextMenus；按安装授权、generation 和 Context 分发。`testDebugUnitTest` 共 589 项，0 失败、0 错误、6 跳过。 |
+| 正式 Runtime API | JVM 回归通过；Chrome Host 未接通 | `ExtensionRuntime` 使用单一 `RuntimeApiModule` 路由集合，覆盖 Storage、Runtime、I18n、Action、Alarms、ContextMenus，以及七个 `userScripts` 管理 handler；按安装授权、generation 和 Context 分发。`userScripts.execute` 未注册，普通 Chrome 执行未验证。 |
 | Storage / I18n / Action / Alarms / ContextMenus 生命周期 | JVM 回归通过 | 安装代际替换、禁用、撤权和卸载路径进行缓存/服务清理；`storage.session` 按可信 Context 与 access level 限制。Alarms 仅有进程内调度，跨进程持久化未实现。 |
 | Message / Port / 事件投递 | Runtime 内部实现，Chrome Host RPC 未接全 | endpoint、请求/Port token 和队列有界，并随安装代际撤销；Host 尚未完整调用这些入口或将所有事件交给扩展 JS。 |
 | Popup / Options | 隔离 WebView fixture smoke 通过；生产页面能力保持关闭 | 真机 fixture 的 HTML/CSS/JavaScript 与页面生命周期 smoke 通过；没有已验证的扩展 Origin 或页面 RPC，不能据此声称真实扩展页面可用。 |
-| QuickJS 静态模块 Worker | 实验性 Debug opt-in，生产不可用 | CTest 2/2、JVM 回归通过；隔离 ARM64 真机 instrumentation 通过从安装快照经 `ExtensionRuntime` 执行静态模块事件。Worker 仍在 CEM 同一 OS 进程，且没有 `chrome.*`、fetch 或独立进程隔离；不代表第三方扩展可用。 |
+| QuickJS 静态模块 Worker | Phase 3.2 实验性 Debug opt-in，Release 关闭 | Phase 3.2 的引擎仍与 CEM 同进程；当时的 ARM64 instrumentation 通过从安装快照经 `ExtensionRuntime` 执行静态模块事件。独立进程验证见上方 Phase 4.0 状态。 |
 | Adaptive Host DEX cache key | JVM 回归通过 | base/split APK DEX 内容指纹参与缓存键；摘要失败时绕过缓存。不能替代对新 Chrome 构建的宿主、菜单和执行能力分别验收。 |
 | 普通 Chrome 标签执行 | 未验证，生产 gate 关闭 | 尚无普通 Tab → Profile/WebContents/Target/Frame/Document/ExecutionContext 的可信绑定。 |
 | Chrome DNR 网络后端 | 未实现 | 没有 Play Chrome Network Service/URLLoaderFactory 请求入口；独立规则引擎不代表 Chrome 网络拦截。 |

@@ -1,3 +1,23 @@
+# Phase 4.0 起步进度（2026-12-03）
+
+## 本批完成
+
+- `ManagerRepository` 将持久化 `UserScriptsRegistry` 接入正式 Runtime。七个 `userScripts` 管理 handler 要求可信扩展上下文、实时安装状态和已授予的 `userScripts` 权限；卸载清除注册状态。`userScripts.execute` 及脚本注入仍关闭。
+- 安装快照和用户脚本状态持久化统一为原子重命名；不支持原子移动时失败关闭，避免非原子替换。
+- Compatibility report fixture 注入生产使用的 Registry，报告已包含 50 个 wire handler；七个管理方法为 `REGISTERED`，`execute` 为 `NOT_REGISTERED`。
+- QuickJS Worker backend 已加入 Android `isolatedProcess` Service，默认/Release 仍关闭。已提交快照经有界 archive 和只读 `SharedMemory` 交付；服务核对调用 UID、隔离 UID 和无 INTERNET 权限。CEM 自有安装快照事件已在 ARM64 真机经 `ExtensionRuntime` 调度通过；尚无 Chrome API RPC 或第三方扩展 Worker 证据。
+- Native Worker 的 idle rate-limit 测试采用有界微任务负载稳定触发原有硬阈值；生产阈值没有调整。
+
+## 验证与边界
+
+- 最新源码的 `assembleDebug assembleDebugAndroidTest testDebugUnitTest lintDebug` 构建成功；JVM 共 593 项（0 失败、0 错误、6 跳过），Lint 0 错误、30 个警告。
+- CMake/CTest：`native/build/host` 3/3、`native/build/worker-host` 2/2。
+- 2026-12-04 用最新 `dev.cem.probe.smoke` 和测试 APK 在 Android 17 / ARM64 真机复测：CRX、QuickJS 安装快照模块事件、隔离进程 Worker 和页面夹具均通过。Gradle connected 任务本身报告 0 tests，实际结果来自直接 Instrumentation；正式 CEM 和 Play Chrome 的安装路径、版本及更新时间保持不变。详见 [Phase 4.0 Runtime API 与真机 smoke 记录](evidence/phase40-runtime-api.md)。
+- 普通 Chrome 标签的可信执行身份链、`USER_SCRIPT` 阶段调度/专属世界、Worker 的 Chrome API RPC、真实 Network Service DNR、六款原样第三方扩展 Chrome 端到端仍未完成。未使用普通标签 URL、MAIN world、系统 VPN 或 DOM 隐藏替代真实宿主能力。
+- [后续宿主验收](evidence/phase40-chrome-acceptance.md)：真机 Chrome `.107` 的 6 份 APK 与已审计证据一致，未授权 Shell 文档开立和绑定调用明确被拒绝。新增可信身份来源契约及连接真实 Runtime 的能力门控适配层，7 个身份回归通过；全量 JVM 602 项、0 失败、6 跳过。原样 AdGuard 离线安装器复测通过；新增 DNR 本地 HTTP 到达判据并通过 4 项回环测试。原版 Chrome 普通标签尚无符合契约的来源，真实拦截和第三方执行仍未验收。
+
+---
+
 # Phase 3.2 Runtime 集成进度（2026-12-03）
 
 Phase 3.2 从 `d887d730ce7020347fc36a81c89bb92fa111232e`（`main`，CEM `0.8.0`）开始。正式 `ExtensionRuntime` 已改为单一 `RuntimeApiModule` route 集合，并接入 Storage/I18n/Action/Alarms/ContextMenus 服务；消息事件与 storage access-level 按 endpoint 管理。QuickJS-NG 增加有界静态 ES module 图解析，安装快照 source resolver 接入 Debug opt-in worker backend，Release 仍关闭。Adaptive Host 缓存键增加 base/split DEX 内容 fingerprint，Popup/Options 管理 UI 显示“声明”和“当前可用”状态。
@@ -59,7 +79,7 @@ Phase 3.2 从 `d887d730ce7020347fc36a81c89bb92fa111232e`（`main`，CEM `0.8.0`�
 - **Chrome 生产执行**：普通标签到可信 Profile/Target/Document/ExecutionContext 绑定仍未建立；不发行任何生产 Host 能力。
 - Android Runtime IPC 尚未被 Chrome Host Adapter 调用；消息、Worker、DNR 和资源都还没有接入真实浏览器后端。
 - 权限：站点、可选权限、`activeTab` 的用户授予/持久化入口未实现；`storage.session`、`sync`、`managed` 未提供。
-- `userScripts`、动态脚本、Popup/Options、真实扩展 Origin、自动商店更新未接通。
+- `userScripts` 目前只接通七个受权限保护的管理 handler；`execute`、阶段调度和 USER_SCRIPT 执行世界仍未实现。动态脚本、生产 Popup/Options、真实扩展 Origin、自动商店更新也未接通。
 - 新的 Play Chrome 补丁构建需重新审计菜单与宿主绑定后才能开放；普通标签执行没有真机通过证据。
 
 ---

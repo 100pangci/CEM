@@ -22,6 +22,7 @@ import dev.cem.runtime.worker.WorkerLaunch
 import dev.cem.runtime.worker.WorkerListener
 import dev.cem.runtime.worker.WorkerModuleResolver
 import dev.cem.runtime.worker.WorkerScript
+import dev.cem.runtime.worker.WorkerSourceResolver
 import dev.cem.runtime.worker.WorkerState
 import java.nio.file.Files
 import java.nio.file.Path
@@ -121,6 +122,59 @@ internal object WorkerSmoke {
         await("EXITED")
     }
 
+    fun runIsolatedProcess(context: android.content.Context) {
+        val entry = """
+            import { answer } from "./answer.mjs";
+            addEventListener('fixture.isolated', ({ data }) => {
+              if (JSON.parse(data).value !== answer) throw new Error('isolated module mismatch');
+            });
+        """.trimIndent().encodeToByteArray()
+        val answer = "export const answer = 42;".encodeToByteArray()
+        val modules = mapOf("worker/entry.mjs" to entry, "worker/answer.mjs" to answer)
+        val script = WorkerScript(
+            entry,
+            "worker/entry.mjs",
+            isModule = true,
+            moduleResolver = WorkerModuleResolver { modules[it]?.copyOf() },
+            moduleSources = modules,
+        )
+        val callbacks = LinkedBlockingQueue<String>()
+        val backend = dev.cem.runtime.worker.isolated.IsolatedQuickJsWorkerBackend(
+            context,
+            WorkerSourceResolver { script },
+        )
+        val worker = backend.create(
+            WorkerLaunch(
+                InstallationRef(ExtensionInstallation("c".repeat(32), "isolated-worker-smoke"), 1),
+                ProfileKey("isolated-worker-smoke"),
+                "worker/entry.mjs",
+            ),
+            object : WorkerListener {
+                override fun onStarted() { callbacks.add("STARTED") }
+                override fun onStartFailed(reason: String) { callbacks.add("START_FAILED:$reason") }
+                override fun onEventSettled(eventId: Long, outcome: WorkerEventOutcome) {
+                    callbacks.add(if (outcome == WorkerEventOutcome.Completed) "COMPLETED:$eventId" else "FAILED:$outcome")
+                }
+                override fun onExited(reason: String) { callbacks.add("EXITED") }
+            },
+        )
+        fun await(expected: String) {
+            val actual = callbacks.poll(12, TimeUnit.SECONDS)
+            check(expected == actual) { "Isolated worker expected $expected, got $actual" }
+        }
+        try {
+            worker.start()
+            await("STARTED")
+            worker.deliver(3, WorkerEvent("fixture.isolated", """{"value":42}"""))
+            await("COMPLETED:3")
+            worker.terminate()
+            await("EXITED")
+        } finally {
+            backend.close()
+        }
+        runIsolatedInstalledSnapshot(context)
+    }
+
     private fun runInstalledSnapshotModule(cacheDirectory: Path) {
         val root = Files.createTempDirectory(cacheDirectory, "cem-worker-runtime-smoke-")
         try {
@@ -173,6 +227,68 @@ internal object WorkerSmoke {
                     Thread.sleep(20)
                 }
                 check(settled) { "Installed-snapshot module event did not settle" }
+            } finally {
+                runtime.close()
+            }
+        } finally {
+            check(root.toFile().deleteRecursively())
+        }
+    }
+
+    private fun runIsolatedInstalledSnapshot(context: android.content.Context) {
+        val root = Files.createTempDirectory(context.cacheDir.toPath(), "cem-isolated-worker-runtime-smoke-")
+        try {
+            val store = InstallationStore(Files.createDirectories(root.resolve("store")))
+            val sourceResolver = InstalledWorkerSourceResolver(store)
+            val platform = WorkerPlatform(
+                backend = dev.cem.runtime.worker.isolated.IsolatedQuickJsWorkerBackend(context, sourceResolver),
+                sourcePreparer = sourceResolver,
+            )
+            val runtime = ExtensionRuntime(
+                registry = store,
+                storage = LocalStorage(Files.createDirectories(root.resolve("storage"))),
+                verifiedTimings = emptySet<RunAt>(),
+                platform = platform,
+            )
+            try {
+                val draft = runtime.installZip(installedModulePackage().inputStream())
+                val installed = runtime.setEnabled(draft.id, true)
+                val profile = ProfileKey("isolated-worker-runtime-smoke")
+                check(runtime.openDocument(
+                    DocumentObservation(
+                        session = TransportSessionId("isolated-worker-runtime-session"),
+                        profile = profile,
+                        frame = FrameKey("isolated-worker-runtime-frame"),
+                        document = DocumentKey("isolated-worker-runtime-document"),
+                        stableProfileId = UUID.randomUUID(),
+                        url = "https://example.test/isolated-worker-runtime-smoke",
+                        isMainFrame = true,
+                    ),
+                ) != null) { "Runtime rejected the isolated worker fixture document" }
+                val dispatch = runtime.dispatchBackgroundEvent(
+                    installed.id,
+                    profile,
+                    WorkerEvent("fixture.module", """{"value":42}"""),
+                )
+                check(dispatch is WorkerDispatchResult.Accepted) {
+                    "Runtime rejected the isolated worker fixture event: $dispatch"
+                }
+
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12)
+                var settled = false
+                while (System.nanoTime() < deadline) {
+                    val snapshot = runtime.backgroundWorkerSnapshot(installed.id, profile)
+                        ?: error("Runtime lost the isolated worker registration")
+                    snapshot.lastFailure?.let { error("Isolated worker failed: $it") }
+                    if (snapshot.state == WorkerState.RUNNING && snapshot.queuedEvents == 0 &&
+                        snapshot.inFlightEventId == null
+                    ) {
+                        settled = true
+                        break
+                    }
+                    Thread.sleep(20)
+                }
+                check(settled) { "Committed snapshot module event did not settle in isolatedProcess" }
             } finally {
                 runtime.close()
             }
