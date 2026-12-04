@@ -19,7 +19,14 @@ Debug 的 `cemQuickJsWorker=true` 将已提交安装快照中的模块交给 `is
 
 隔离 Worker 现在提供 `chrome.runtime.id`、同步的 `chrome.runtime.getManifest()` 和 `chrome.runtime.getVersion()`，无需 `storage` 授权。ID 由主进程在启动时根据已提交安装绑定；同步方法沿用有界 RPC，每次读取当前安装代次并反序列化独立结果。更新后旧代次请求被拒绝。Manifest 响应仍受既有 256 KiB 上限约束，未开放 `getURL()`、扩展请求或新权限。
 
-JVM 定向回归 18/18、Native Worker CTest 2/2 通过。新回归核对了无储存授权时的身份和版本、代次撤销、QuickJS 中同步调用与深层对象独立性。独立 `.smoke` 夹具也追加了启动阶段和同一安装 ID 的检查，两份 `.smoke` APK 已构建，尚未在设备执行本次新增检查。这不是 Chrome 普通标签接线。
+JVM 定向回归 18/18、Native Worker CTest 2/2 通过。新回归核对了无储存授权时的身份和版本、代次撤销、QuickJS 中同步调用与深层对象独立性。
+
+真机授权解锁后，仅同签名覆盖 `dev.cem.probe.smoke` 和 `dev.cem.probe.smoke.test`，两次安装均返回 `Success`。直接运行 `InstallationSmoke`，得到 **`isolatedProcessQuickJsModuleAndEvent=PASSED`**、`installationSmoke=PASSED`、`INSTRUMENTATION_CODE: -1`。本次包含从已提交快照启动的 Worker 在顶层同步读取 Manifest 和版本、校验确切安装 ID、重读独立 Manifest 副本，以及无 `storage` 授权的正反例。未开启页面或联网附加测试，未变更正式 CEM 或 Chrome。这不是 Chrome 普通标签接线。
+
+| 本次真机 APK | SHA-256 |
+|---|---|
+| `app/build/outputs/apk/deviceSmoke/app-deviceSmoke.apk` | `6d7fb4112340470131c4efa37652cd69beecbdca5a95aed8b3742d559f788bf1` |
+| `app/build/outputs/apk/androidTest/deviceSmoke/app-deviceSmoke-androidTest.apk` | `1cf1e98a3180044ecc24eb04d5afad856135fdf26c322800d748b727cc3b08f3` |
 
 ### 资源预算
 
