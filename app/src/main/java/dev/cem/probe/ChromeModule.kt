@@ -4,15 +4,23 @@ import android.app.Application
 import android.app.Instrumentation
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.util.Log
 import dev.cem.host.Chrome158Host
 import dev.cem.host.ChromeExecHost
+import dev.cem.host.discovery.AdaptiveAnchorCache
+import dev.cem.host.discovery.AdaptiveHostScanner
+import dev.cem.host.discovery.AnchorDiagnostics
+import dev.cem.host.discovery.AdaptiveScanResult
 import dev.cem.host.discovery.AdapterState
+import dev.cem.host.discovery.ChromeBuildFingerprint
 import dev.cem.host.discovery.HostAdapterResolution
 import dev.cem.host.discovery.HostAdapterResolver
 import dev.cem.host.discovery.InstalledChromeReader
 import dev.cem.host.discovery.ResolutionError
+import dev.cem.host.discovery.installedChromeApks
 import dev.cem.manager.ChromeExtensionPanel
 import dev.cem.manager.ChromeManagerClient
 import dev.cem.manager.HostStatus
@@ -34,6 +42,22 @@ class ChromeModule : XposedModule() {
     private val didProbeSplit = AtomicBoolean()
     private val startupHook = AtomicReference<HookHandle?>()
     private val hostResolver = AtomicReference<HostAdapterResolver?>()
+    private val adaptiveSetter = AtomicReference<AdaptiveAnchorCache?>()
+
+    /**
+     * Bounded per-anchor structural report from the last adaptive scan. Sent with every manager
+     * registration so the diagnostics report can show which anchor was refused and why. Volatile
+     * because the scan thread writes it before the re-resolve on the package-ready thread reads it.
+     */
+    @Volatile
+    private var adaptiveDiagnostics: String = ""
+
+    /** Current manager client, so a late scan result can push diagnostics without reconnecting. */
+    @Volatile
+    private var managerClient: ChromeManagerClient? = null
+
+    @Volatile
+    private var hostApplication: Application? = null
 
     override fun onModuleLoaded(param: ModuleLoadedParam) {
         if (!ProbeScope.acceptsProcess(param.isSystemServer, param.processName)) return
@@ -83,9 +107,25 @@ class ChromeModule : XposedModule() {
     }
 
     private fun observeChromeSplit(app: Application) {
+        hostApplication = app
+        val cache = adaptiveSetter.updateAndGet { current ->
+            current ?: AdaptiveAnchorCache(java.io.File(app.cacheDir, "cem-anchors"))
+        }
         val resolver = requireNotNull(
             hostResolver.updateAndGet { current ->
-                current ?: HostAdapterResolver(InstalledChromeReader(app))
+                current ?: HostAdapterResolver(
+                    InstalledChromeReader(app),
+                    adapted = { fingerprint ->
+                        // A cache hit is a real adapted build: record its proven feature coverage
+                        // so the manager's diagnostics are populated even without a fresh scan.
+                        val hit = cache?.loadForCached(fingerprint)
+                        if (hit != null && adaptiveDiagnostics.isEmpty()) {
+                            adaptiveDiagnostics = AnchorDiagnostics.cacheReport(hit.coverage)
+                        }
+                        hit?.profile
+                    },
+                    useCatalog = !BuildConfig.CEM_ADAPTED_ONLY,
+                )
             },
         )
         val splitName = "chrome"
@@ -110,6 +150,11 @@ class ChromeModule : XposedModule() {
         diagnostic("manager_setup") { connectManager(app, loader, "AVAILABLE", resolution) }
         record("split_probe", "split=$splitName;result=available")
         observe("chrome_split", loader)
+        if (resolution.error == ResolutionError.ADAPT_PENDING) {
+            // Unknown build: never block the browser; scan DEX off-thread and re-resolve when a
+            // verified structural profile is produced (or report the failure once).
+            startAdaptiveScan(app, loader)
+        }
         if (BuildConfig.HOST_LAB_TOKEN.isNotEmpty()) {
             val profile = resolution.hostProfile
             if (resolution.states.host == AdapterState.SUPPORTED && profile != null) {
@@ -124,6 +169,91 @@ class ChromeModule : XposedModule() {
             }
         } else {
             diagnostic("tab_lifecycle_setup") { TabLifecycleProbe.observe(app, this, loader, ::record) }
+        }
+    }
+
+    /**
+     * Starts one background structural scan for an unknown build. The resolver consults the
+     * persisted profile on the next resolve; the scan result only controls which feature states are
+     * reported, never whether the browser may run.
+     */
+    private fun startAdaptiveScan(app: Application, loader: ClassLoader) {
+        val observation = try {
+            InstalledChromeReader(app).read()
+        } catch (_: Exception) {
+            null
+        } catch (_: LinkageError) {
+            null
+        }
+        val target = observation?.target
+        if (observation == null || target == null) {
+            record("adaptive_scan", "result=no_target")
+            return
+        }
+        val cache = adaptiveSetter.get() ?: return
+        val scanner = AdaptiveHostScanner(cache)
+        record("adaptive_scan", "result=started;version=${target.versionName};code=${target.versionCode}")
+        scanner.scan(target, observation.dexFingerprintSha256, installedChromeApks(app)) { result ->
+            when (result) {
+                is AdaptiveScanResult.Adapted -> {
+                    adaptiveDiagnostics = result.diagnostics
+                    record(
+                        "adaptive_scan",
+                        "result=adapted;cached=${result.cached};${result.summary.take(400)}",
+                    )
+                    reResolveWith(loader)
+                }
+                is AdaptiveScanResult.Failed -> {
+                    adaptiveDiagnostics = result.diagnostics
+                    record(
+                        "adaptive_scan",
+                        "result=failed;reason=${result.reason};${result.summary.take(400)}",
+                    )
+                    // The scan failed after registration already reported ADAPT_PENDING; push the
+                    // refusal report so the manager shows which anchor blocked adaptation.
+                    reportAnchorDiagnostics()
+                }
+            }
+        }
+    }
+
+    /** Pushes the latest bounded anchor report to the connected manager, if any. */
+    private fun reportAnchorDiagnostics() {
+        val client = managerClient ?: return
+        val text = adaptiveDiagnostics
+        if (text.isEmpty()) return
+        try {
+            client.report { it.copy(anchorDiagnostics = text) }
+            record("anchor_diagnostics", "result=reported;chars=${text.length}")
+        } catch (_: Exception) {
+            record("anchor_diagnostics", "result=push_failed")
+        }
+    }
+
+    /**
+     * The adaptive scan runs on a background thread, but menu installation reflects on Chrome's
+     * own classes and must happen on the browser main thread. The resolver swap and the profile
+     * lookup are pure and may run anywhere; only the manager connect is posted to the main looper.
+     */
+    private fun reResolveWith(loader: ClassLoader) {
+        val app = hostApplication ?: return
+        val cached = adaptiveSetter.get() ?: return
+        val resolver = HostAdapterResolver(
+            InstalledChromeReader(app),
+            adapted = { fingerprint ->
+                val hit = cached.loadForCached(fingerprint)
+                if (hit != null && adaptiveDiagnostics.isEmpty()) {
+                    adaptiveDiagnostics = AnchorDiagnostics.cacheReport(hit.coverage)
+                }
+                hit?.profile
+            },
+            useCatalog = !BuildConfig.CEM_ADAPTED_ONLY,
+        )
+        hostResolver.set(resolver)
+        val resolution = resolver.resolve(chromeSplitLoadable = true)
+        reportResolution(resolution)
+        Handler(Looper.getMainLooper()).post {
+            diagnostic("manager_setup") { connectManager(app, loader, "AVAILABLE", resolution) }
         }
     }
 
@@ -155,8 +285,10 @@ class ChromeModule : XposedModule() {
                 "execution" to resolution.states.execution.wireName,
             ),
             cacheState = resolution.cache.wireName,
+            anchorDiagnostics = adaptiveDiagnostics,
         )
         val client = ChromeManagerClient(app, moduleApplicationInfo, initialStatus)
+        managerClient = client
         client.start()
         val profile = resolution.profile
         if (BuildConfig.CHROME_EXEC_LAB && loader != null && resolution.states.host == AdapterState.SUPPORTED &&

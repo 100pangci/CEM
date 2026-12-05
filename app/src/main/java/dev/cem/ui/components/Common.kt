@@ -172,6 +172,16 @@ internal fun HostStatusCard(
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
+                if (host.anchorDiagnostics.isNotEmpty()) {
+                    // First line only here; the full bounded report is exported by DiagnosticsReport.
+                    Text(
+                        text = stringResource(
+                            R.string.host_anchor_diagnostics,
+                            host.anchorDiagnostics.lineSequence().firstOrNull().orEmpty(),
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
                 Text(
                     text = stringResource(R.string.host_menu, host.menu),
                     style = MaterialTheme.typography.bodyMedium,

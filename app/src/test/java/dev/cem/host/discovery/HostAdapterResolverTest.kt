@@ -92,11 +92,14 @@ class HostAdapterResolverTest {
 
     @Test
     fun unknownVersionSignerAndEnvironmentFailClosed() {
+        // An unknown but loadable build is scannable: it reports ADAPT_PENDING until the
+        // background engine proves a structural profile, never an invented adapter.
         val unknownVersion = HostAdapterResolver(
             ChromeBuildReader { observation(versionName = "158.0.9999.1", versionCode = 812799904L) },
         ).resolve(chromeSplitLoadable = true)
-        assertEquals(ResolutionError.UNKNOWN_CHROME_BUILD, unknownVersion.error)
+        assertEquals(ResolutionError.ADAPT_PENDING, unknownVersion.error)
         assertNull(unknownVersion.profile)
+        assertEquals(AdapterState.UNSUPPORTED, unknownVersion.states.menu)
 
         val wrongSigner = HostAdapterResolver(
             ChromeBuildReader { observation(signer = "00".repeat(32)) },
@@ -167,5 +170,72 @@ class HostAdapterResolverTest {
         assertFalse(ExecutionState.entries.any { it.wireName == "SUPPORTED" })
         val supported = HostAdapterResolver(ChromeBuildReader { observation() }).resolve(chromeSplitLoadable = true)
         assertEquals(ExecutionState.GATED, supported.states.execution)
+    }
+
+    private fun adaptedProfile(versionName: String = "159.0.1.1", versionCode: Long = 159001001L): AdapterProfile {
+        val menu = HostAdapterCatalog.menuProfile("158.0.8127.107", 812710704L)!!
+        return AdapterProfile(
+            target = ChromeBuildTarget(versionName, versionCode, HostAdapterCatalog.SIGNER_SHA256),
+            menu = menu,
+            host = HostAnchorProfile(hostIdClass = "wsb", tabDestroy = TabDestroyShape.BOOL_TO_INT),
+            evidence = BuildEvidence.ADAPTED,
+        )
+    }
+
+    @Test
+    fun knownBuildsNeverUseTheAdaptiveFallback() {
+        var asked = 0
+        val resolver = HostAdapterResolver(
+            ChromeBuildReader { observation() },
+            adapted = { asked++; adaptedProfile() },
+        )
+        val result = resolver.resolve(chromeSplitLoadable = true)
+        assertEquals(AdapterEvidence.AUDITED, result.evidence)
+        assertEquals(0, asked)
+    }
+
+    @Test
+    fun unknownBuildUsesAStoredAdaptiveProfile() {
+        val unknown = observation(versionName = "159.0.1.1", versionCode = 159001001L)
+        val resolver = HostAdapterResolver(
+            ChromeBuildReader { unknown },
+            adapted = { fingerprint ->
+                if (fingerprint.versionCode == 159001001L) adaptedProfile() else null
+            },
+        )
+        val result = resolver.resolve(chromeSplitLoadable = true)
+        assertEquals(AdapterEvidence.ADAPTED, result.evidence)
+        assertEquals(AdapterState.SUPPORTED, result.states.menu)
+        assertEquals(AdapterState.SUPPORTED, result.states.host)
+        assertEquals(ExecutionState.GATED, result.states.execution)
+        assertEquals(ResolutionError.NONE, result.error)
+        assertEquals("159.0.1.1/159001001", result.profile?.profileId)
+    }
+
+    @Test
+    fun unknownBuildWithoutAProfileReportsPendingUntilScanned() {
+        val unknown = observation(versionName = "159.0.1.1", versionCode = 159001001L)
+        val missingSplit = HostAdapterResolver(ChromeBuildReader { unknown }).resolve(chromeSplitLoadable = false)
+        assertEquals(ResolutionError.UNKNOWN_CHROME_BUILD, missingSplit.error)
+
+        val loadable = HostAdapterResolver(ChromeBuildReader { unknown }).resolve(chromeSplitLoadable = true)
+        assertEquals(ResolutionError.ADAPT_PENDING, loadable.error)
+        assertEquals(AdapterState.UNSUPPORTED, loadable.states.menu)
+        assertNull(loadable.profile)
+    }
+
+    @Test
+    fun adaptedProfileForADifferentSignerFailsClosed() {
+        val unknown = observation(
+            versionName = "159.0.1.1", versionCode = 159001001L,
+            signer = "ab".repeat(32),
+        )
+        val resolver = HostAdapterResolver(
+            ChromeBuildReader { unknown },
+            adapted = { adaptedProfile() },
+        )
+        val result = resolver.resolve(chromeSplitLoadable = true)
+        assertEquals(ResolutionError.SIGNER_MISMATCH, result.error)
+        assertNull(result.profile)
     }
 }

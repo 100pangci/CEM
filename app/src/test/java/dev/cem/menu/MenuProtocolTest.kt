@@ -1,5 +1,7 @@
 package dev.cem.menu
 
+import dev.cem.host.discovery.ChromeBuildTarget
+import dev.cem.host.discovery.HostAdapterCatalog
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -93,5 +95,17 @@ class MenuProtocolTest {
         assertFalse(supportsTestedBuild(ChromeMenuGate.PACKAGE, "158.0.8127.42", 812704205L, true))
         assertFalse(supportsTestedBuild(ChromeMenuGate.PACKAGE, "158.0.8127.42", 812704204L, false))
         assertFalse(supportsTestedBuild(ChromeMenuGate.PACKAGE, null, 812704204L, true))
+    }
+
+    @Test
+    fun adaptedBuildMustMatchItsOwnTargetAndThePlaySigner() {
+        val target = ChromeBuildTarget("159.0.8127.3", 812730004L, HostAdapterCatalog.SIGNER_SHA256)
+        assertTrue(supportsAdaptedBuild(ChromeMenuGate.PACKAGE, "159.0.8127.3", 812730004L, true, target))
+        // A profile that was proved against a different build never arms this one.
+        assertFalse(supportsAdaptedBuild(ChromeMenuGate.PACKAGE, "159.0.8127.4", 812730004L, true, target))
+        assertFalse(supportsAdaptedBuild(ChromeMenuGate.PACKAGE, "159.0.8127.3", 812730005L, true, target))
+        // Repackaged builds stay inert.
+        assertFalse(supportsAdaptedBuild(ChromeMenuGate.PACKAGE, "159.0.8127.3", 812730004L, false, target))
+        assertFalse(supportsAdaptedBuild("com.example", "159.0.8127.3", 812730004L, true, target))
     }
 }

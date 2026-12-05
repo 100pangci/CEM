@@ -269,6 +269,63 @@ class MenuResolutionTest(unittest.TestCase):
         with self.assertRaises(ca.AnchorError):
             ca.resolve_menu(classes, expected)
 
+    def test_key_set_constants_select_the_menu_key_holder(self):
+        classes = menu_classes()
+        classes["test.OtherKeys"] = klass(
+            "test.OtherKeys",
+            flags=ca.ACC_PUBLIC | ca.ACC_ABSTRACT,
+            fields=[
+                field("a", "Ltest/IdKey;", PS),
+                field("b", "Ltest/StringKey;", PS),
+                field("l", "Ltest/StringKey;", PS),
+            ],
+            methods=[method("<clinit>", [], "V", PS)],
+        )
+        expected = dict(MENU_EXPECTED)
+        expected.pop("keySet")
+        constants = {
+            "test.KeySet": {"a": "MENU_ITEM_ID", "b": "TITLE", "l": "ICON"},
+            "test.OtherKeys": {"a": "OTHER", "b": "OTHER", "l": "OTHER"},
+        }
+        result = ca.resolve_menu(classes, expected, constants_of=constants.get)
+        self.assertEqual("test.KeySet", result["profile"]["keySet"])
+        self.assertEqual("a", result["profile"]["idKeyField"])
+        self.assertEqual("b", result["profile"]["titleKeyField"])
+        self.assertEqual("l", result["profile"]["iconKeyField"])
+
+    def test_key_set_constants_follow_obfuscated_field_names(self):
+        classes = menu_classes()
+        key_set = classes["test.KeySet"]
+        key_set["fields"] = [
+            field("x7", "Ltest/IdKey;", PS),
+            field("q2", "Ltest/StringKey;", PS),
+            field("z9", "Ltest/StringKey;", PS),
+        ]
+        constants = {"test.KeySet": {"x7": "MENU_ITEM_ID", "q2": "TITLE", "z9": "ICON"}}
+        result = ca.resolve_menu(classes, None, constants_of=constants.get)
+        self.assertEqual("x7", result["profile"]["idKeyField"])
+        self.assertEqual("q2", result["profile"]["titleKeyField"])
+        self.assertEqual("z9", result["profile"]["iconKeyField"])
+
+    def test_key_set_duplicate_constants_are_refused(self):
+        classes = menu_classes()
+        classes["test.OtherKeys"] = klass(
+            "test.OtherKeys",
+            flags=ca.ACC_PUBLIC | ca.ACC_ABSTRACT,
+            fields=[
+                field("a", "Ltest/IdKey;", PS),
+                field("b", "Ltest/StringKey;", PS),
+                field("l", "Ltest/StringKey;", PS),
+            ],
+            methods=[method("<clinit>", [], "V", PS)],
+        )
+        constants = {"test.KeySet": {"a": "MENU_ITEM_ID", "b": "TITLE", "l": "ICON"}}
+        constants["test.OtherKeys"] = dict(constants["test.KeySet"])
+        expected = dict(MENU_EXPECTED)
+        expected.pop("keySet")
+        with self.assertRaises(ca.AnchorError):
+            ca.resolve_menu(classes, expected, constants_of=constants.get)
+
 
 class HostResolutionTest(unittest.TestCase):
     def test_boolean_to_int_shape_resolves(self):

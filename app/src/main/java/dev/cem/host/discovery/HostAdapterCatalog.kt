@@ -60,6 +60,9 @@ internal enum class TabDestroyShape {
 internal enum class BuildEvidence(val wireName: String) {
     VERIFIED("VERIFIED"),
     AUDITED("AUDITED"),
+
+    /** Resolved structurally from this exact build's DEX by the Adaptive Hook Engine. */
+    ADAPTED("ADAPTED"),
 }
 
 internal data class AdapterProfile(

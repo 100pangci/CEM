@@ -30,6 +30,8 @@ internal data class DiagnosticHost(
     val adapterEvidence: String = "NONE",
     val cacheState: String = "BYPASS",
     val adapterStates: Map<String, String> = emptyMap(),
+    /** Bounded per-anchor structural report from the adaptive engine; empty when not scanned. */
+    val anchorDiagnostics: String = "",
 )
 
 /**
@@ -66,6 +68,8 @@ internal data class DiagnosticsSnapshot(
  * tokens, SAF URIs, extension file content or unverified success claims.
  */
 internal object DiagnosticsReport {
+    private const val DIAGNOSTICS_CHARS = 8_192
+    private const val DIAGNOSTICS_LINES = 128
     private val json = Json { prettyPrint = true }
 
     fun render(snapshot: DiagnosticsSnapshot): String {
@@ -98,6 +102,16 @@ internal object DiagnosticsReport {
                     put("bindingCache", host.cacheState)
                     putJsonObject("adapterStates") {
                         host.adapterStates.toSortedMap().forEach { (kind, status) -> put(kind, status) }
+                    }
+                    if (host.anchorDiagnostics.isNotEmpty()) {
+                        putJsonArray("anchorDiagnostics") {
+                            host.anchorDiagnostics
+                                .take(DIAGNOSTICS_CHARS)
+                                .lineSequence()
+                                .filter { it.isNotBlank() }
+                                .take(DIAGNOSTICS_LINES)
+                                .forEach { add(it) }
+                        }
                     }
                     put("menu", host.menu)
                     if (host.lastError == null) {

@@ -399,6 +399,7 @@ internal class CemViewModel(application: Application) : AndroidViewModel(applica
                     adapterEvidence = it.adapterEvidence,
                     cacheState = it.cacheState,
                     adapterStates = it.adapterStates,
+                    anchorDiagnostics = it.anchorDiagnostics,
                 )
             },
             chrome = mutableChrome.value,

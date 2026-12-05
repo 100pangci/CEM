@@ -140,6 +140,11 @@ internal data class HostStatus(
     val adapterStates: Map<String, String> = emptyMap(),
     /** Whether this resolve used the process build cache: MISS, HIT or BYPASS. */
     val cacheState: String = "BYPASS",
+    /**
+     * Bounded per-anchor structural report for an adapted build (`id=evidence/failure/candidates`
+     * lines). Empty unless this process ran the adaptive engine. Contains no user data.
+     */
+    val anchorDiagnostics: String = "",
 )
 
 /** One owner in the CEM app process. Installs, consent, storage and uninstall never run in Chrome. */

@@ -81,12 +81,19 @@ class HostProvider : ContentProvider() {
                 }
                 val adapterStates = adapterStates(extras.getBundle("adapterStates"), requireNotNull(adapter))
                     ?: return failure("IPC_STATUS")
+                // Anchor diagnostics are optional and strictly bounded: the host may send a short
+                // per-anchor report. Anything over the limit or outside the allowed characters is
+                // dropped rather than rejected, so a diagnostic never breaks registration.
+                val anchorDiagnostics = extras.getString("anchorDiagnostics")
+                    ?.takeIf { it.length <= ANCHOR_DIAGNOSTICS_CHARS && ANCHOR_DIAGNOSTICS.matches(it) }
+                    .orEmpty()
                 val status = HostStatus(
                     api, info.versionName.orEmpty().take(64), info.longVersionCode,
                     requireNotNull(split), requireNotNull(adapter), requireNotNull(menu), lastError,
                     adapterEvidence = adapterEvidence,
                     adapterStates = adapterStates,
                     cacheState = cacheState,
+                    anchorDiagnostics = anchorDiagnostics,
                 )
                 if (!sessions.register(uid, pid, token, status, ::linkDeath)) return failure("IPC_SESSION")
                 val enabled = repo.enabledCountIfLoaded()
@@ -551,16 +558,20 @@ class HostProvider : ContentProvider() {
         val REQUEST_ID = Regex("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
         val UUID_VALUE = REQUEST_ID
         val SPLIT_CODES = setOf("AVAILABLE", "MISSING", "FAILED")
-        val ADAPTER_CODES = setOf("CHROME_158", "UNSUPPORTED", "UNAVAILABLE")
+        val ADAPTER_CODES = setOf("CHROME_158", "ADAPTED", "UNSUPPORTED", "UNAVAILABLE")
         val MENU_CODES = setOf("NOT_INSTALLED", "ARMED", "INSERTED", "CLICKED", "UNSUPPORTED", "FAILED", "ID_CONFLICT")
-        val EVIDENCE_CODES = setOf("VERIFIED", "AUDITED", "NONE")
+        val EVIDENCE_CODES = setOf("VERIFIED", "AUDITED", "ADAPTED", "NONE")
         val CACHE_CODES = setOf("MISS", "HIT", "BYPASS")
+        const val ANCHOR_DIAGNOSTICS_CHARS = 8_192
+        // Anchor ids, enum names, digits, and the `= / ; . \n : -` separators only.
+        val ANCHOR_DIAGNOSTICS = Regex("[A-Za-z0-9_=;/:.\\n\\-]*")
         val ADAPTER_HOST_STATES = setOf("SUPPORTED", "UNSUPPORTED", "UNAVAILABLE")
         val EXECUTION_STATES = setOf("GATED", "UNAVAILABLE")
         val ADAPTER_STATE_KEYS = setOf("host", "menu", "execution")
         val ERROR_CODES = setOf(
             "SPLIT_MISSING", "SPLIT_FAILED", "UNKNOWN_CHROME_BUILD", "MENU_BINDINGS", "MENU_HOOK", "MENU_ID_CONFLICT",
             "SIGNER_MISMATCH", "ABI_MISMATCH", "SDK_MISMATCH", "HOST_BINDINGS", "READER_FAILED",
+            "ADAPT_PENDING", "ADAPT_UNRESOLVED",
         )
     }
 }

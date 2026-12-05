@@ -29,6 +29,12 @@ internal enum class ResolutionError(val wireName: String) {
     SPLIT_MISSING("SPLIT_MISSING"),
     ABI_MISMATCH("ABI_MISMATCH"),
     SDK_MISMATCH("SDK_MISMATCH"),
+
+    /** Unknown build: the adaptive engine has not produced a verified profile yet (scan pending). */
+    ADAPT_PENDING("ADAPT_PENDING"),
+
+    /** Unknown build: structural resolution could not prove every required anchor. */
+    ADAPT_UNRESOLVED("ADAPT_UNRESOLVED"),
 }
 
 /** Independent adapter dimensions. Each value is a bounded fact, never derived from another. */
@@ -46,11 +52,23 @@ internal data class HostAdapterResolution(
     val cache: CacheState,
     val error: ResolutionError,
 ) {
-    val adapterId: String? get() = if (states.host == AdapterState.SUPPORTED) HostAdapterCatalog.ADAPTER_ID else null
+    /**
+     * The audited adapter id only applies when the profile came from the catalog. A structurally
+     * adapted build reports the bounded `ADAPTED` adapter code, never an audited name it was not
+     * proved against; the exact build and per-anchor evidence travel in the diagnostics fields.
+     */
+    val adapterId: String? get() = when {
+        states.host != AdapterState.SUPPORTED -> null
+        evidence == AdapterEvidence.ADAPTED -> ADAPTER_ID_ADAPTED
+        else -> HostAdapterCatalog.ADAPTER_ID
+    }
+
     val hostProfile: HostAnchorProfile? get() = profile?.host
     val menuProfile: MenuAnchorProfile? get() = profile?.menu
 
     companion object {
+        const val ADAPTER_ID_ADAPTED = "ADAPTED"
+
         fun unavailable(
             error: ResolutionError,
             cache: CacheState,
@@ -74,6 +92,10 @@ internal data class HostAdapterResolution(
 internal enum class AdapterEvidence(val wireName: String) {
     VERIFIED("VERIFIED"),
     AUDITED("AUDITED"),
+
+    /** Structurally adapted from this build's DEX, not an audited name table. */
+    ADAPTED("ADAPTED"),
+
     NONE("NONE"),
 }
 
@@ -85,6 +107,13 @@ internal enum class AdapterEvidence(val wireName: String) {
 internal class HostAdapterResolver(
     private val reader: ChromeBuildReader,
     private val cache: HostAdapterCache = HostAdapterCache(),
+    /** Unknown-build profiles produced by the Adaptive Hook Engine, keyed by full fingerprint. */
+    private val adapted: (ChromeBuildFingerprint) -> AdapterProfile? = { null },
+    /**
+     * When false, the audited catalog is ignored and every build must be proved structurally.
+     * Debug-only lab switch for exercising the Adaptive Hook Engine against a real, known build.
+     */
+    private val useCatalog: Boolean = true,
 ) {
     private companion object {
         val SHA256_HEX = Regex("[0-9a-f]{64}")
@@ -113,13 +142,23 @@ internal class HostAdapterResolver(
         if (observation.packageName != HostAdapterCatalog.PACKAGE) {
             return HostAdapterResolution.unavailable(ResolutionError.NOT_INSTALLED, CacheState.MISS)
         }
-        val profile = HostAdapterCatalog.profile(observation.versionName, observation.versionCode)
-            ?: return HostAdapterResolution.unavailable(
-                ResolutionError.UNKNOWN_CHROME_BUILD,
+        val audited = if (useCatalog) {
+            HostAdapterCatalog.profile(observation.versionName, observation.versionCode)
+        } else {
+            null
+        }
+        val target = observation.target
+        val profile = audited ?: adapted(observation.fingerprint())
+        if (profile == null) {
+            // Unknown build with no verified structural profile yet. The caller starts the
+            // background scan; features stay disabled until it produces one.
+            val pending = audited == null && observation.chromeSplitLoadable
+            return HostAdapterResolution.unavailable(
+                if (pending) ResolutionError.ADAPT_PENDING else ResolutionError.UNKNOWN_CHROME_BUILD,
                 CacheState.MISS,
                 build = observation.identity,
             )
-        val target = observation.target
+        }
         if (target == null || target.signerSha256 != profile.target.signerSha256) {
             return HostAdapterResolution.unavailable(
                 ResolutionError.SIGNER_MISMATCH,
@@ -147,6 +186,7 @@ internal class HostAdapterResolver(
             evidence = when (profile.evidence) {
                 BuildEvidence.VERIFIED -> AdapterEvidence.VERIFIED
                 BuildEvidence.AUDITED -> AdapterEvidence.AUDITED
+                BuildEvidence.ADAPTED -> AdapterEvidence.ADAPTED
             },
             cache = CacheState.MISS,
             error = hostFailure,

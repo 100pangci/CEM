@@ -5,6 +5,7 @@
     <string name="host_adapter_evidence">适配证据：%1$s</string>
     <string name="host_binding_cache">绑定缓存：%1$s</string>
     <string name="host_adapter_component">%1$s：%2$s</string>
+    <string name="host_anchor_diagnostics">锚点诊断：%1$s</string>
     <string name="extension_configure_permissions">权限设置</string>
     <string name="extension_manage_permissions">“%1$s”的权限</string>
     <string name="extension_permission_notice">只会修改下列可授权的权限。未实现的权限和站点访问不会因此生效，现有执行上下文将失效。</string>

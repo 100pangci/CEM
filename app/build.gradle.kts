@@ -26,6 +26,10 @@ require(!isolatedSmoke || (hostLabToken.isEmpty() && cdpLab == "false")) {
 }
 val quickJsWorker = providers.gradleProperty("cemQuickJsWorker").orElse("false").get().toBooleanStrict()
 
+// Lab only: make the host resolver ignore the audited catalog so the Adaptive Hook Engine must
+// rediscover every anchor structurally from the real installed DEX. Never enabled in release.
+val adaptedOnly = providers.gradleProperty("cemAdaptedOnly").orElse("false").get().toBooleanStrict()
+
 val cemSigningPropertiesFile = File(System.getProperty("user.home"), ".config/cem/signing.properties")
 val cemSigningProperties = Properties().apply {
     if (cemSigningPropertiesFile.isFile) cemSigningPropertiesFile.inputStream().use { load(it) }
@@ -72,12 +76,14 @@ android {
             buildConfigField("boolean", "CDP_LAB", cdpLab)
             buildConfigField("boolean", "CHROME_EXEC_LAB", chromeExecLab.toString())
             buildConfigField("boolean", "CEM_QUICKJS_WORKER", quickJsWorker.toString())
+            buildConfigField("boolean", "CEM_ADAPTED_ONLY", adaptedOnly.toString())
         }
         release {
             buildConfigField("String", "HOST_LAB_TOKEN", "\"\"")
             buildConfigField("boolean", "CDP_LAB", "false")
             buildConfigField("boolean", "CHROME_EXEC_LAB", "false")
             buildConfigField("boolean", "CEM_QUICKJS_WORKER", "false")
+            buildConfigField("boolean", "CEM_ADAPTED_ONLY", "false")
         }
         if (isolatedSmoke) {
             create("deviceSmoke") {

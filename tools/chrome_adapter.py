@@ -28,7 +28,7 @@ import sys
 import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 # Import the existing audited tool for bounded ZIP reads, hashing and external-tool discovery.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -607,28 +607,69 @@ def _builder_key_base(classes: dict[str, dict[str, Any]], builder: str) -> str |
     return None
 
 
+KEY_ID_CONSTANT = "MENU_ITEM_ID"
+KEY_TITLE_CONSTANT = "TITLE"
+KEY_ICON_CONSTANT = "ICON"
+DEFAULT_KEY_NAMES = {"id": "a", "title": "b", "icon": "l"}
+
+
+def _is_key_subclass(classes: dict[str, dict[str, Any]], field_type: str, key_base: str) -> bool:
+    element = field_type[1:] if field_type.startswith("[") else field_type
+    if not is_class_desc(element):
+        return False
+    return _is_subclass(classes, element, key_base)
+
+
 def _candidate_key_sets(
     classes: dict[str, dict[str, Any]],
     key_base: str,
+    constants_of: Callable[[str], dict[str, str]] | None = None,
 ) -> list[dict[str, Any]]:
+    """Shape candidates: abstract, only <clinit>, public static key fields of the key base.
+
+    Field names are obfuscated per build, so none is required; when no bytecode view is
+    available (``constants_of`` is None), the audited a/b/l names keep the fallback
+    deterministic.
+    """
     candidates: list[dict[str, Any]] = []
     for info in classes.values():
         if not abstract(info["flags"]) or info["flags"] & ACC_INTERFACE:
             continue
-        if any(not static(item["flags"]) for item in info["fields"]):
+        fields = info["fields"]
+        if len(fields) < 3:
+            continue
+        if any(not static(item["flags"]) or not public(item["flags"]) for item in fields):
             continue
         if any(method["name"] != "<clinit>" for method in info["methods"]):
             continue
-        named = {item["name"]: item for item in info["fields"] if static(item["flags"]) and public(item["flags"])}
-        if not all(name in named for name in ("a", "b", "l")):
+        if not all(_is_key_subclass(classes, item["type"], key_base) for item in fields):
             continue
-        if not all(_is_subclass(classes, named[name]["type"], key_base) for name in ("a", "b", "l")):
-            continue
+        named = {item["name"]: item for item in fields}
+        constants = (constants_of(info["name"]) if constants_of else {}) or {}
+        by_constant = {value: name for name, value in constants.items()}
+        if constants_of is None:
+            if not all(name in named for name in DEFAULT_KEY_NAMES.values()):
+                continue
+            key_names = dict(DEFAULT_KEY_NAMES)
+        else:
+            missing = [
+                constant
+                for constant, slot in ((KEY_ID_CONSTANT, "id"), (KEY_TITLE_CONSTANT, "title"), (KEY_ICON_CONSTANT, "icon"))
+                if by_constant.get(constant) not in named
+            ]
+            if missing:
+                continue
+            key_names = {
+                "id": by_constant[KEY_ID_CONSTANT],
+                "title": by_constant[KEY_TITLE_CONSTANT],
+                "icon": by_constant[KEY_ICON_CONSTANT],
+            }
         candidates.append(
             {
                 "class": info["name"],
                 "fieldCount": len(named),
-                "keys": {name: dotted(named[name]["type"]) for name in ("a", "b", "l")},
+                "keyNames": key_names,
+                "keys": {slot: dotted(named[name]["type"]) for slot, name in key_names.items()},
             }
         )
     return candidates
@@ -638,21 +679,29 @@ def _resolve_key_set(
     classes: dict[str, dict[str, Any]],
     key_base: str,
     expected: str | None,
+    constants_of: Callable[[str], dict[str, str]] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    candidates = _candidate_key_sets(classes, key_base)
+    candidates = _candidate_key_sets(classes, key_base, constants_of)
+    if len(candidates) == 1:
+        return candidates[0], candidates
+    if not candidates:
+        raise AnchorError("keySet", "no structural key-set candidate")
     if expected:
         match = next((item for item in candidates if item["class"] == expected), None)
         if match is None:
             raise AnchorError("keySet", f"expected key set {expected} does not have the audited shape")
         return match, candidates
-    if len(candidates) == 1:
-        return candidates[0], candidates
-    raise AnchorError("keySet", f"ambiguous structural candidates ({len(candidates)}); pass an audited key-set name")
+    raise AnchorError(
+        "keySet",
+        f"ambiguous structural candidates ({len(candidates)}); no unique menu-key constants",
+    )
 
 
 def resolve_menu(
     classes: dict[str, dict[str, Any]],
     expected: dict[str, Any] | None = None,
+    constants_of: Callable[[str], dict[str, str]] | None = None,
+    body_of: Callable[[str, str], Any] | None = None,
 ) -> dict[str, Any]:
     expected = expected or {}
     checks: list[dict[str, Any]] = []
@@ -762,12 +811,34 @@ def resolve_menu(
 
     item_name = expected.get("createStandardItem")
     if item_name is None:
-        item_name = "n" if "n" in helper["itemCandidates"] else (
-            helper["itemCandidates"][0] if len(helper["itemCandidates"]) == 1 else None
-        )
-        if item_name is None:
-            raise AnchorError("createStandardItem", "ambiguous item factory candidates")
-        warnings.append(f"item factory candidates: {', '.join(helper['itemCandidates'])}")
+        candidates = helper["itemCandidates"]
+        if len(candidates) == 1:
+            item_name = candidates[0]
+        elif not candidates:
+            raise AnchorError("createStandardItem", "no item factory candidate")
+        else:
+            # Several equally shaped factories: the menu delegate's own build methods call the
+            # one they use. That call edge is stable behavior, not an obfuscated name.
+            delegate_name = delegate["name"]
+            by_call_site = []
+            for candidate in candidates:
+                called = False
+                for method in delegate["methods"]:
+                    body = body_of(delegate_name, method["name"]) if body_of else None
+                    if body is None:
+                        continue
+                    if any(call[0] == helper["helper"] and call[1] == candidate for call in body.calls):
+                        called = True
+                        break
+                if called:
+                    by_call_site.append(candidate)
+            if len(by_call_site) != 1:
+                raise AnchorError(
+                    "createStandardItem",
+                    f"ambiguous item factory candidates ({len(candidates)}), call-site matches {len(by_call_site)}",
+                )
+            item_name = by_call_site[0]
+            warnings.append(f"item factory candidates: {', '.join(sorted(candidates))}")
     if item_name not in helper["itemCandidates"]:
         raise AnchorError("createStandardItem", f"{item_name} is not an item factory candidate")
     check("createStandardItem", item_name, expected.get("createStandardItem"))
@@ -810,13 +881,13 @@ def resolve_menu(
     key_base = _builder_key_base(classes, helper["builder"])
     if key_base is None:
         raise AnchorError("keySet", "builder constructor does not expose a key base array")
-    key_set, key_candidates = _resolve_key_set(classes, key_base, expected.get("keySet"))
+    key_set, key_candidates = _resolve_key_set(classes, key_base, expected.get("keySet"), constants_of)
     check("keySet", key_set["class"], expected.get("keySet"))
-    for name in ("a", "b", "l"):
-        check(f"key.{name}", key_set["keys"].get(name))
-    id_key_name = expected.get("idKeyField") or "a"
-    title_key_name = expected.get("titleKeyField") or "b"
-    icon_key_name = expected.get("iconKeyField") or "l"
+    for slot in ("id", "title", "icon"):
+        check(f"key.{slot}", key_set["keys"].get(slot))
+    id_key_name = expected.get("idKeyField") or key_set["keyNames"]["id"]
+    title_key_name = expected.get("titleKeyField") or key_set["keyNames"]["title"]
+    icon_key_name = expected.get("iconKeyField") or key_set["keyNames"]["icon"]
     key_info = _require_class(classes, key_set["class"], "keySet")
     id_key = _single(_fields(key_info, name=id_key_name, static_value=True), "idKeyField", "audited id key")
     title_key = _single(_fields(key_info, name=title_key_name, static_value=True), "titleKeyField", "audited title key")

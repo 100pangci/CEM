@@ -425,6 +425,9 @@ internal class ChromeManagerClient(
             putString("error", report.lastError)
             putString("adapterEvidence", report.adapterEvidence)
             putString("cacheState", report.cacheState)
+            if (report.anchorDiagnostics.isNotEmpty()) {
+                putString("anchorDiagnostics", report.anchorDiagnostics)
+            }
             if (report.adapterStates.keys == ADAPTER_STATE_KEYS) {
                 putBundle("adapterStates", Bundle().apply {
                     ADAPTER_STATE_KEYS.forEach { key -> putString(key, report.adapterStates.getValue(key)) }
