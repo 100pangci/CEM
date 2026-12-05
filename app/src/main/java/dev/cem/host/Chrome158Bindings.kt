@@ -60,6 +60,11 @@ internal class Chrome158Bindings(
     val endNav = observer.method("didFinishNavigationInPrimaryMainFrame", Void.TYPE, nav)
     val primaryPage = observer.method("primaryPageChanged", Void.TYPE, page)
     val domLoaded = observer.method("documentLoadedInPrimaryMainFrame", Void.TYPE, page, *Array(3) { Int::class.javaPrimitiveType!! })
+    val elementAvailable = observer.method("primaryMainDocumentElementAvailable", Void.TYPE)
+    val finishLoad = observer.method(
+        "didFinishLoadInPrimaryMainFrame", Void.TYPE, page, Int::class.javaPrimitiveType!!,
+        Int::class.javaPrimitiveType!!, url, Boolean::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!,
+    )
     val destroyContents = observer.method("webContentsDestroyed", Void.TYPE)
     val gone = observer.method("primaryMainFrameRenderProcessGone", Void.TYPE, Int::class.javaPrimitiveType!!)
     val frameCreate = observer.method("renderFrameCreated", Void.TYPE, *Array(2) { Int::class.javaPrimitiveType!! })
@@ -79,10 +84,18 @@ internal class Chrome158Bindings(
     val committed = impl.method("e", url)
     val descendants = frame.method("c", List::class.java)
     val framePrivate = frame.method("isIncognito", Boolean::class.javaPrimitiveType!!)
+    // GURL.k() is the checked canonical spec accessor on the audited base DEX.
+    private val gurlText = url.method("k", String::class.java)
     // This exact APK exposes a two-argument wrapper whose DEX hardcodes world ID 4.
     // World 4 is not reserved or private; this is not a source API or document-identity contract.
     val execute = frame.method("executeJavaScriptInIsolatedWorld", Void.TYPE, String::class.java, callback)
     val gurl = url.getConstructor(String::class.java)
+
+    /** The frame's committed URL text, or null when the native reference is already cleared. */
+    fun committedUrl(receiver: Any): String? {
+        val value = committed.invoke(receiver) ?: return null
+        return (gurlText.invoke(value) as? String)?.takeIf { it.length in 1..8_192 }
+    }
 
     private fun Class<*>.method(name: String, result: Class<*>, vararg params: Class<*>): Method =
         getMethod(name, *params).also {

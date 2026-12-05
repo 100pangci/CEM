@@ -16,6 +16,10 @@ require(cdpLab == "true" || cdpLab == "false") {
     "cemCdpLab must be true or false"
 }
 
+// Experimental: module-side execution of installed CEM content scripts in ordinary Chrome tabs.
+// Only a debug build may enable it; release keeps it compiled out of the capability gate.
+val chromeExecLab = providers.gradleProperty("cemChromeExecLab").orElse("false").get().toBooleanStrict()
+
 val isolatedSmoke = providers.gradleProperty("cemIsolatedSmoke").orElse("false").get().toBooleanStrict()
 require(!isolatedSmoke || (hostLabToken.isEmpty() && cdpLab == "false")) {
     "cemIsolatedSmoke cannot enable Chrome host labs"
@@ -66,11 +70,13 @@ android {
             if (usePersistentCemSigning) signingConfig = signingConfigs.getByName("cemDevelopment")
             buildConfigField("String", "HOST_LAB_TOKEN", "\"$hostLabToken\"")
             buildConfigField("boolean", "CDP_LAB", cdpLab)
+            buildConfigField("boolean", "CHROME_EXEC_LAB", chromeExecLab.toString())
             buildConfigField("boolean", "CEM_QUICKJS_WORKER", quickJsWorker.toString())
         }
         release {
             buildConfigField("String", "HOST_LAB_TOKEN", "\"\"")
             buildConfigField("boolean", "CDP_LAB", "false")
+            buildConfigField("boolean", "CHROME_EXEC_LAB", "false")
             buildConfigField("boolean", "CEM_QUICKJS_WORKER", "false")
         }
         if (isolatedSmoke) {

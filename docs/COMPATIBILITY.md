@@ -12,7 +12,8 @@
 | Popup / Options | Android 17 / ARM64 `.smoke` 通过静态 Popup 与隔离脚本夹具。生产 CEM 自有 WebView 使用逐扩展 synthetic HTTPS Origin，确认后仅可静态预览；关闭 JavaScript、网络和特权 RPC。 |
 | 安装库备份 / 恢复 | CEM 诊断页通过系统文件选择器导出和恢复。只向空库恢复；保留安装身份与快照，清除启用、权限和不能重新验签的签名来源。不是 Chrome 数据、完整 Runtime 状态或无需重新授权的签名迁移。 |
 | 桌面 Chrome 原生 MV3 对照 | Windows 原版 Chrome `158.0.8127.108` 在临时 Profile 通过原生 unpacked 安装、内容脚本和 `chrome.storage.local` 读写。仅最小本地夹具，不计入 [Android 验收](evidence/phase41-native-host.md#桌面原生扩展运行对照2026-12-05)。 |
-| 普通 Chrome MV3、第三方功能 | 普通标签执行和网络能力均未放行，独立于菜单能力。Dark Reader、Stylus、Tampermonkey、AdGuard、uBlock Origin Lite 与沉浸式翻译均未通过原版 Play Chrome 功能验收。 |
+| 普通 Chrome MV3、第三方功能 | 普通标签执行和网络能力均未在生产构建放行，独立于菜单能力。Dark Reader、Stylus、Tampermonkey、AdGuard、uBlock Origin Lite 与沉浸式翻译均未通过原版 Play Chrome 功能验收。 |
+| 模块内执行宿主（debug-only 实验） | 2026-12-05 Android 17 / ARM64、Play Chrome `158.0.8127.107` 真机：`cemChromeExecLab=true` 的 debug 模块在 Chrome 自身隔离世界执行已安装夹具内容脚本，`chrome.storage.local` 读写与 `storage.onChanged` 通过，`visits` 跨三次导航 1→2→3。仅限非隐身主框架 `http(s)`；不改 Chrome APK、Cookie、网络或主世界。生产构建编译为关闭，host 仍报 `execution=GATED`。不构成生产能力或第三方扩展验收。详见 [Phase 4.1 Runtime 证据](evidence/phase41-runtime.md)。 |
 
 隔离烟测、构建和覆盖范围见 [Phase 4.1 Runtime 证据](evidence/phase41-runtime.md)。
 

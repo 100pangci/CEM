@@ -196,6 +196,48 @@ internal class CapabilityRegistry private constructor(
     companion object {
         val production: CapabilityRegistry = CapabilityRegistry(null, emptyMap())
 
+        /**
+         * Debug-only records for the module-side Chrome execution lab (`cemChromeExecLab=true`).
+         *
+         * Every record is EXPERIMENTAL and limited to the exact call scenarios the module host
+         * can observe. Selecting this registry is a compile-time decision; it never upgrades a
+         * production build, never claims a VERIFIED host, and never substitutes for the browser's
+         * own sandbox, site isolation or extension permission checks.
+         */
+        val chromeExecLab: CapabilityRegistry = from(buildMap {
+            fun record(capability: HostCapability, vararg scenarios: String) {
+                put(
+                    capability,
+                    CapabilityRecord(
+                        implementation = CapabilityStatus.EXPERIMENTAL,
+                        host = CapabilityStatus.EXPERIMENTAL,
+                        scenarios = scenarios.toSet(),
+                        limitations = setOf("debug-only module side execution lab"),
+                    ),
+                )
+            }
+            record(HostCapability.TAB_LIFECYCLE, "document.open.main_frame")
+            record(HostCapability.TARGET_IDENTITY, "document.open.main_frame", "execution_context.bind")
+            record(HostCapability.PROFILE_IDENTITY, "document.open.main_frame", "execution_context.bind")
+            record(HostCapability.DOCUMENT_IDENTITY, "document.open.main_frame", "execution_context.bind")
+            record(HostCapability.FRAME_LIFECYCLE, "document.open.main_frame", "execution_context.bind")
+            record(HostCapability.ISOLATED_WORLD, "execution_context.bind",
+                "content_script.document_start", "content_script.document_end", "content_script.document_idle")
+            record(HostCapability.MULTIPLE_WORLDS, "execution_context.bind",
+                "content_script.document_start", "content_script.document_end", "content_script.document_idle")
+            record(HostCapability.CONTENT_SCRIPT, "document.open.main_frame",
+                "content_script.document_start", "content_script.document_end", "content_script.document_idle")
+            record(HostCapability.EXTENSION_RESOURCE,
+                "content_script.document_start", "content_script.document_end", "content_script.document_idle")
+            record(HostCapability.DOCUMENT_START, "content_script.document_start")
+            record(HostCapability.DOCUMENT_END, "content_script.document_end")
+            record(HostCapability.DOCUMENT_IDLE, "content_script.document_idle")
+            record(HostCapability.RUNTIME_MESSAGING, "execution_context.bind", "api.storage.local")
+            record(HostCapability.MESSAGE_ROUTING, "execution_context.bind")
+            record(HostCapability.API_DISPATCH, "api.storage.local")
+            record(HostCapability.STORAGE_API, "api.storage.local")
+        })
+
         val localPlatform: CapabilityRegistry = from(
             listOf(
                 HostCapability.CONTENT_SCRIPT,

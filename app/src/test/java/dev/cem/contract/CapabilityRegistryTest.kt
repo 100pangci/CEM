@@ -102,6 +102,37 @@ class CapabilityRegistryTest {
     }
 
     @Test
+    fun chromeExecLabOnlyAuthorizesTheScenariosTheModuleHostObserves() {
+        val lab = CapabilityRegistry.chromeExecLab
+        val observed = listOf(
+            CapabilityRequirement(HostCapability.TAB_LIFECYCLE, "document.open.main_frame", CapabilityMode.EXPERIMENTAL),
+            CapabilityRequirement(HostCapability.CONTENT_SCRIPT, "content_script.document_start", CapabilityMode.EXPERIMENTAL),
+            CapabilityRequirement(HostCapability.DOCUMENT_START, "content_script.document_start", CapabilityMode.EXPERIMENTAL),
+            CapabilityRequirement(HostCapability.DOCUMENT_END, "content_script.document_end", CapabilityMode.EXPERIMENTAL),
+            CapabilityRequirement(HostCapability.DOCUMENT_IDLE, "content_script.document_idle", CapabilityMode.EXPERIMENTAL),
+            CapabilityRequirement(HostCapability.ISOLATED_WORLD, "execution_context.bind", CapabilityMode.EXPERIMENTAL),
+            CapabilityRequirement(HostCapability.RUNTIME_MESSAGING, "execution_context.bind", CapabilityMode.EXPERIMENTAL),
+            CapabilityRequirement(HostCapability.API_DISPATCH, "api.storage.local", CapabilityMode.EXPERIMENTAL),
+            CapabilityRequirement(HostCapability.STORAGE_API, "api.storage.local", CapabilityMode.EXPERIMENTAL),
+        )
+        assertTrue(lab.negotiate(observed).allowed)
+
+        // Production mode never accepts the lab: these records are not VERIFIED for any build.
+        assertFalse(lab.negotiate(observed.map { it.copy(mode = CapabilityMode.PRODUCTION) }).allowed)
+
+        // Scenarios the module host cannot observe stay refused even in experimental mode.
+        val unobserved = listOf(
+            CapabilityRequirement(HostCapability.CONTENT_SCRIPT, "content_script.css", CapabilityMode.EXPERIMENTAL),
+            CapabilityRequirement(HostCapability.DNR_RULE_ENGINE, "api.declarativeNetRequest", CapabilityMode.EXPERIMENTAL),
+            CapabilityRequirement(HostCapability.WORKER_EXECUTION, "worker.execute", CapabilityMode.EXPERIMENTAL),
+        )
+        unobserved.forEach { requirement ->
+            val decision = lab.negotiate(listOf(requirement))
+            assertFalse(requirement.capability.name, decision.allowed)
+        }
+    }
+
+    @Test
     fun experimentalModeStillRequiresExplicitExperimentalHostSupport() {
         val record = CapabilityRecord(
             implementation = CapabilityStatus.EXPERIMENTAL,

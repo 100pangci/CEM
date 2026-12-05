@@ -227,7 +227,11 @@ internal class ChromeManagerClient(
         val decodedBatches = batches.map { row ->
             val endpoint = row.getString("endpoint")?.takeIf(::isRuntimeToken) ?: throw ManagerFailure("IPC_RESPONSE")
             val id = row.getString("id")?.takeIf(InstallPaths::isExtensionId) ?: throw ManagerFailure("IPC_RESPONSE")
-            val installation = row.getString("installation")?.takeIf(::isRuntimeToken) ?: throw ManagerFailure("IPC_RESPONSE")
+            // Installation ids are opaque bounded strings (the store mints 32 hex chars), not
+            // runtime tokens; the bridge only echoes them back to the same installation.
+            val installation = row.getString("installation")?.takeIf {
+                it.length in 1..256 && it.none(Char::isISOControl)
+            } ?: throw ManagerFailure("IPC_RESPONSE")
             val generation = row.getLong("generation", -1L).takeIf { it > 0L } ?: throw ManagerFailure("IPC_RESPONSE")
             val version = row.getString("version")?.takeIf { it.length in 1..64 } ?: throw ManagerFailure("IPC_RESPONSE")
             val manifest = row.getString("manifest")?.takeIf { it.length <= 256 * 1024 } ?: throw ManagerFailure("IPC_RESPONSE")
@@ -304,6 +308,32 @@ internal class ChromeManagerClient(
 
     suspend fun closeRuntimeSession(session: String) {
         executionCall(HostProtocol.RUNTIME_CLOSE_SESSION, Bundle().apply { putString("session", session) })
+    }
+
+    /** Pulls queued runtime deliveries (message responses, incoming messages, storage changes). */
+    @Suppress("DEPRECATION")
+    suspend fun drainRuntimeEvents(endpoint: String, context: String): List<ExecutionEvent> {
+        val payload = executionCall(HostProtocol.RUNTIME_DRAIN, Bundle().apply {
+            putString("endpoint", endpoint)
+            putString("context", context)
+        })
+        val rows = payload.getParcelableArrayList<Bundle>("events") ?: throw ManagerFailure("IPC_RESPONSE")
+        if (rows.size > MAX_DRAIN_EVENTS) throw ManagerFailure("IPC_RESPONSE")
+        return rows.map { row ->
+            val target = row.getString("endpoint")?.takeIf(::isRuntimeToken) ?: throw ManagerFailure("IPC_RESPONSE")
+            val name = row.getString("name")?.takeIf { it.length in 1..MAX_WIRE_NAME && it.none(Char::isISOControl) }
+                ?: throw ManagerFailure("IPC_RESPONSE")
+            val arguments = row.getString("arguments")?.takeIf { it.length <= 65_536 } ?: throw ManagerFailure("IPC_RESPONSE")
+            ExecutionEvent(target, name, arguments)
+        }
+    }
+
+    suspend fun listenRuntimeMessages(endpoint: String, context: String, enabled: Boolean) {
+        executionCall(HostProtocol.RUNTIME_LISTEN_MESSAGES, Bundle().apply {
+            putString("endpoint", endpoint)
+            putString("context", context)
+            putBoolean("enabled", enabled)
+        })
     }
 
     private suspend fun executionCall(method: String, fields: Bundle): Bundle = transact { call ->
@@ -440,6 +470,7 @@ internal class ChromeManagerClient(
     private companion object {
         const val MAX_METHODS = 128
         const val MAX_EVENTS = 64
+        const val MAX_DRAIN_EVENTS = 128
         const val MAX_WIRE_NAME = 128
         const val MAX_METADATA_CHARS = 65_536
         const val PERMISSION_LIST_LIMIT = 64

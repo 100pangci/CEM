@@ -1,5 +1,27 @@
 # Phase 4.1：CEM Runtime 集成与验证
 
+## 模块内执行宿主（debug-only 实验，2026-12-05 真机验收）
+
+`cemChromeExecLab=true` 的 debug 构建让 LSPosed 模块在 Chrome 进程内直接执行已安装 CEM 扩展的内容脚本。这不是生产路径，也不代表 Google 扩展装载器可用：
+
+- Chrome 自己解析页面、持有站点隔离，模块只通过已审计的 `RenderFrameHost.executeJavaScriptInIsolatedWorld(String, JavaScriptCallback)` 在 Chrome 自己的隔离世界（该 APK 的 DEX 固定 World 4）执行扩展自己的文件。不读取 Cookie、不拦截网络、不改 Chrome 设置、不进入主世界、不按扩展 ID 特判。
+- 只为非隐身主框架、已提交的 `http(s)` URL 打开文档；管理器在每次 open/phase/bind/dispatch 时重新校验 URL、profile、document、安装代次，并继续执行既有能力门（实验室能力表全部为 EXPERIMENTAL）。
+- 生产构建把 `CHROME_EXEC_LAB` 常量编译为 `false`，能力表仍为 `localPlatform`，时序门仍为空；`CapabilityRegistry.chromeExecLab`、全 timing 与进程内 Profile UUID 分区只在 debug 开关下存在。
+- 执行宿主与菜单适配器完全独立：`execution=GATED` 不影响 `exec_host armed`，反之亦然。
+
+真机验收（Android 17 / API 37 / ARM64，Play Chrome `158.0.8127.107` (812710704)，同签名覆盖 `dev.cem.probe`）：
+
+1. 在 CEM 导入 `tests/fixtures/extension-storage`（ID `fdigdodjadaadcmbooofkgbiafnbgjhb`），授予 `storage` 并启用。
+2. 冷启 Chrome 打开 `http://localhost:18765/page.html`（`adb reverse` 回环夹具）。LSPosed 日志依次出现 `phase=0.6;event=exec_host;result=armed`、`exec_doc;result=opened`、`exec_phase;timing=document_idle;batches=1;installed=1`、`exec_install;extension=…;scripts=1;executed=1;skipped=0`。
+3. 读取 CEM 私有存储 `no_backup/local-storage-v1/<profile-uuid>/ext-<id>/storage.json`，得到 `{"visits":1}`。
+4. 导航到第二个文档后再次得到 `executed=1` 与 `{"visits":2}`；第三次为 `{"visits":3}`。页面主世界读取隔离世界写入的 `data-cem-visits` / `data-cem-storage-id`，显示 `CEM visits 3 id fdigdodjadaadcmbooofkgbiafnbgjhb`，证明 `storage.onChanged` 事件已投递（夹具只在收到事件后才写标记）。
+5. `testDebugUnitTest` 与 lintDebug 成功；`node --test tests/content-api-test.mjs` 4/4 通过，其中新增「两个安装共用一个隔离世界、各自持有自己的 `chrome` 绑定」用例。
+
+本次验收 APK：`app/build/outputs/apk/debug/app-debug.apk`，SHA-256 `1f6d4871ff47d9080bbfd7a0e44f5214840f1f6665e137ac892a8cd852cd4d40`。首次尝试在 `runtimePhase` 解码处失败（`IPC_RESPONSE`）：客户端的 `installation` 字段要求 UUID，而安装库铸造的 installation id 是 32 位十六进制；改为有界不透明字符串后通过。
+
+仍未证明：chrome.runtime 消息/Port 的完整对接、Service Worker 背景页、CSS 注入、iframe、BFCache、扩展页面（popup/options）在 Chrome 内运行、Incognito、Chrome 升级后的 ABI。host 仍上报 `execution=GATED`，该实验不改变生产能力表。
+
+
 ## 请求规则与扩展页面
 
 - Runtime Dispatcher 从 50 增至 59 个 wire handler。其中 9 个新增 handler 管理静态 ruleset、独立静态规则、动态规则及 Session 规则。只接受可信扩展上下文；激活、权限检查与卸载清理使用当前已提交的安装状态。`declarativeNetRequest` 可显式授予本地规则管理，不能授权访问站点或 Chrome 网络。生成矩阵的 Dispatcher 注册数不计为 Android 浏览器或 Chrome 验证数。DNR 服务按 CEM 安装维护规则；目前没有可用于真实请求的 Profile/Document 权威来源，也未建立分浏览器 Profile 的部署。

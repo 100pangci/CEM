@@ -187,7 +187,9 @@
   if (!surface) addEvent('runtime.onMessage');
   putMember('runtime.connect', () => { throw new Error(errorText.API_UNAVAILABLE); });
   for (const namespace of namespaces) Object.freeze(namespace);
-  Object.defineProperty(globalThis, 'chrome', { value: chrome });
+  // Configurable and writable so a trusted host that shares one isolated world across
+  // installations can point files at their own binding. The page's main world cannot see it.
+  Object.defineProperty(globalThis, 'chrome', { value: chrome, configurable: true, writable: true });
   return (event, argsText) => {
     const receiver = receivers.get(event);
     if (receiver) {

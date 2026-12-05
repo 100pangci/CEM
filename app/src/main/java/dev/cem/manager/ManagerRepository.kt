@@ -8,6 +8,7 @@ import android.os.SystemClock
 import dev.cem.probe.BuildConfig
 import dev.cem.contract.ExtensionInstallation
 import dev.cem.contract.CapabilityDecision
+import dev.cem.contract.CapabilityMode
 import dev.cem.contract.CapabilityRecord
 import dev.cem.contract.CapabilityRegistry
 import dev.cem.contract.CapabilityRequirement
@@ -184,7 +185,9 @@ internal class ManagerRepository private constructor(private val app: Context) {
         ExtensionRuntime(
             store,
             storage,
-            verifiedTimings = emptySet(),
+            // The module lab reports phases from Chrome's own document lifecycle callbacks. Other
+            // builds keep every timing unverified and therefore schedule nothing.
+            verifiedTimings = if (BuildConfig.CHROME_EXEC_LAB) RunAt.entries.toSet() else emptySet(),
             platform = WorkerPlatform(
                 backend = backend,
                 sourcePreparer = workerSources.takeIf { BuildConfig.CEM_QUICKJS_WORKER },
@@ -209,7 +212,8 @@ internal class ManagerRepository private constructor(private val app: Context) {
     private val mutableExtensions = MutableStateFlow<List<ManagedExtension>>(emptyList())
     private val mutableHost = MutableStateFlow<HostStatus?>(null)
     private val mutableError = MutableStateFlow<String?>(null)
-    private val capabilityRegistry = CapabilityRegistry.localPlatform
+    private val capabilityRegistry =
+        if (BuildConfig.CHROME_EXEC_LAB) CapabilityRegistry.chromeExecLab else CapabilityRegistry.localPlatform
     val extensions = mutableExtensions.asStateFlow()
     val host = mutableHost.asStateFlow()
     val error = mutableError.asStateFlow()
@@ -617,7 +621,12 @@ internal class ManagerRepository private constructor(private val app: Context) {
     fun reportHost(status: HostStatus?) { mutableHost.value = status }
 
     fun capabilityDecision(requirements: Collection<CapabilityRequirement>): CapabilityDecision =
-        capabilityRegistry.negotiate(requirements)
+        capabilityRegistry.negotiate(
+            // The lab registry only ever records EXPERIMENTAL capabilities; asking for them in
+            // production mode would fail every gate even though the debug host implements them.
+            if (BuildConfig.CHROME_EXEC_LAB) requirements.map { it.copy(mode = CapabilityMode.EXPERIMENTAL) }
+            else requirements,
+        )
 
     fun capabilities(): Map<HostCapability, CapabilityRecord> = capabilityRegistry.snapshot()
 
@@ -702,8 +711,14 @@ internal class ManagerRepository private constructor(private val app: Context) {
     private fun executionBridge(): RuntimeExecutionBridge = synchronized(runtimeExecutionLock) {
         // An observed Profile key is session-scoped. Never assign it the old shared storage
         // partition or make it persistent without a verified stable-profile resolver.
-        runtimeExecutionBridge ?: RuntimeExecutionBridge(runtime) {
-            throw RuntimeExecutionFailure("PROFILE_PARTITION_UNVERIFIED")
+        //
+        // The debug module lab sends the profile key as a canonical UUID minted per live Profile
+        // object inside the Chrome process. That id is process-scoped, so storage partitions do
+        // not survive a Chrome restart; production keeps refusing every unverified partition.
+        runtimeExecutionBridge ?: RuntimeExecutionBridge(runtime) { profile ->
+            val stable = profile.value.takeIf { BuildConfig.CHROME_EXEC_LAB }
+                ?.let { value -> runCatching { UUID.fromString(value) }.getOrNull() }
+            stable ?: throw RuntimeExecutionFailure("PROFILE_PARTITION_UNVERIFIED")
         }.also { runtimeExecutionBridge = it }
     }
 

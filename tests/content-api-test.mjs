@@ -53,6 +53,34 @@ test('handler errors fail promises and only set lastError inside callbacks', asy
   assert.equal(chrome.runtime.lastError, undefined);
 });
 
+test('two installations can share one isolated world and each keeps its own binding', async () => {
+  // The module host may evaluate several installations in the same isolated world. Each install
+  // swaps globalThis.chrome; a content file then sees the binding installed for it.
+  const context = createContext();
+  const firstReceiver = binding.runInContext(context)(
+    { id: 'a'.repeat(32), manifestText: '{"version":"1"}', apiSurface: { events: ['storage.onChanged'] } },
+    async () => JSON.stringify({ value: 'first' }),
+  );
+  const firstChrome = context.chrome;
+  const secondReceiver = binding.runInContext(context)(
+    { id: 'b'.repeat(32), manifestText: '{"version":"2"}', apiSurface: { events: ['storage.onChanged'] } },
+    async () => JSON.stringify({ value: 'second' }),
+  );
+  // The last installation owns the world-global binding.
+  assert.equal(context.chrome.runtime.id, 'b'.repeat(32));
+  // A binding captured by the first installation still sees its own id and listeners.
+  assert.equal(firstChrome.runtime.id, 'a'.repeat(32));
+  const seen = [];
+  firstChrome.storage.onChanged.addListener(changes => seen.push(changes));
+  secondReceiver('storage.onChanged', '[{"x":{"newValue":2}},"local"]');
+  firstReceiver('storage.onChanged', '[{"x":{"newValue":1}},"local"]');
+  // Cross-realm objects compare by structure only through JSON, not deepStrictEqual.
+  assert.equal(JSON.stringify(seen), '[{"x":{"newValue":1}}]');
+  // Storage-less bindings expose the declared event but no storage.local method.
+  assert.equal(firstChrome.storage.local, undefined);
+  assert.equal(typeof firstChrome.storage.onChanged.addListener, 'function');
+});
+
 test('trusted host dispatches only events in the declared delivery surface', () => {
   const { chrome, receiver } = realm({ apiSurface: { events: ['storage.onChanged', 'runtime.onInstalled'] } }, () => {
     throw new Error('unexpected request');

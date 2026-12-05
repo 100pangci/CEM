@@ -222,7 +222,8 @@ class HostProvider : ContentProvider() {
                 HostProtocol.STORE_CONFIRM, HostProtocol.STORE_DISCARD -> storeCall(method, token, extras)
                 HostProtocol.RUNTIME_OPEN_DOCUMENT, HostProtocol.RUNTIME_PHASE, HostProtocol.RUNTIME_BIND,
                 HostProtocol.RUNTIME_DISPATCH, HostProtocol.RUNTIME_CLOSE_DOCUMENT,
-                HostProtocol.RUNTIME_CLOSE_SESSION -> runtimeCall(method, extras)
+                HostProtocol.RUNTIME_CLOSE_SESSION, HostProtocol.RUNTIME_DRAIN,
+                HostProtocol.RUNTIME_LISTEN_MESSAGES -> runtimeCall(method, extras)
                 else -> failure("IPC_METHOD")
             }
         } catch (exception: SecurityException) {
@@ -363,6 +364,39 @@ class HostProvider : ContentProvider() {
                         HostProtocol.RUNTIME_CLOSE_SESSION -> {
                             val session = uuidField(extras, "session") ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
                             repo.closeRuntimeSession(session)
+                            success()
+                        }
+                        HostProtocol.RUNTIME_DRAIN -> {
+                            val endpoint = uuidField(extras, "endpoint") ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
+                            val contextId = uuidField(extras, "context") ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
+                            capabilityFailure(
+                                "api.storage.local",
+                                HostCapability.RUNTIME_MESSAGING,
+                                HostCapability.API_DISPATCH,
+                                HostCapability.STORAGE_API,
+                            )?.let { return@withTimeoutOrNull it }
+                            val events = repo.drainRuntimeEvents(endpoint, contextId)
+                            success().apply {
+                                putParcelableArrayList("events", ArrayList(events.map { event ->
+                                    Bundle().apply {
+                                        putString("endpoint", event.endpoint)
+                                        putString("name", event.name)
+                                        putString("arguments", event.arguments)
+                                    }
+                                }))
+                            }
+                        }
+                        HostProtocol.RUNTIME_LISTEN_MESSAGES -> {
+                            val endpoint = uuidField(extras, "endpoint") ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
+                            val contextId = uuidField(extras, "context") ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
+                            val enabled = extras.get("enabled") as? Boolean
+                                ?: return@withTimeoutOrNull failure("IPC_SCHEMA")
+                            capabilityFailure(
+                                "execution_context.bind",
+                                HostCapability.RUNTIME_MESSAGING,
+                                HostCapability.MESSAGE_ROUTING,
+                            )?.let { return@withTimeoutOrNull it }
+                            repo.listenRuntimeMessages(endpoint, contextId, enabled)
                             success()
                         }
                         else -> failure("IPC_METHOD")

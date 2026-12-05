@@ -37,6 +37,8 @@ internal object HostProtocol {
     const val RUNTIME_DISPATCH = "runtimeDispatch"
     const val RUNTIME_CLOSE_DOCUMENT = "runtimeCloseDocument"
     const val RUNTIME_CLOSE_SESSION = "runtimeCloseSession"
+    const val RUNTIME_DRAIN = "runtimeDrain"
+    const val RUNTIME_LISTEN_MESSAGES = "runtimeListenMessages"
     const val PAGE_SIZE = 8
     const val CHANGE = 1
     const val CALLBACK_DESCRIPTOR = "dev.cem.host.ChangeV1"

@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Process
 import android.util.Log
 import dev.cem.host.Chrome158Host
+import dev.cem.host.ChromeExecHost
 import dev.cem.host.discovery.AdapterState
 import dev.cem.host.discovery.HostAdapterResolution
 import dev.cem.host.discovery.HostAdapterResolver
@@ -158,6 +159,15 @@ class ChromeModule : XposedModule() {
         val client = ChromeManagerClient(app, moduleApplicationInfo, initialStatus)
         client.start()
         val profile = resolution.profile
+        if (BuildConfig.CHROME_EXEC_LAB && loader != null && resolution.states.host == AdapterState.SUPPORTED &&
+            profile != null
+        ) {
+            // Debug-only: independent of the menu adapter. A menu failure never disables
+            // execution, and this never inserts menu items.
+            diagnostic("exec_host_setup") {
+                ChromeExecHost.start(this, loader, profile.host, client, ::recordExecLab)
+            }
+        }
         if (loader != null && resolution.states.menu == AdapterState.SUPPORTED && profile != null) {
             ChromeMenu.install(app, this, loader, profile, { activity, storeId ->
                 ChromeExtensionPanel.show(activity, client, storeId)
@@ -206,6 +216,10 @@ class ChromeModule : XposedModule() {
 
     private fun recordHostLab(event: String, fields: String) =
         log(Log.INFO, "CEMProbe", "phase=0.5;event=$event;$fields")
+
+    /** Extensions, documents and phases only; never URLs, scripts, storage values or identities. */
+    private fun recordExecLab(event: String, fields: String) =
+        log(Log.INFO, "CEMProbe", "phase=0.6;event=$event;$fields")
 
     private fun record(event: String, fields: String) =
         log(Log.INFO, "CEMProbe", "phase=0;event=$event;$fields")
